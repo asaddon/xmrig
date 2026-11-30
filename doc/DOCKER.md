@@ -76,8 +76,10 @@ services:
       # Pool Password (default "x")
       - POOL_PASS=x
 
-      # Additional CLI options (e.g. limit thread count, priority, http bind)
-      - EXTRA_ARGS=--cpu-priority 0 --http-host 0.0.0.0 --http-port 18080
+      # Additional CLI options:
+      # - Use --cpu-max-threads-hint 100 (or 80 for shared VMs)
+      # - Pass -c /xmrig/config.json to persist algorithm benchmarks across restarts
+      - EXTRA_ARGS=--tls --cpu-priority 0 --cpu-max-threads-hint 100 --http-host 0.0.0.0 --http-port 18080 -c /xmrig/config.json
 
     # Low CPU weight ensures miner yields to host apps and other containers
     cpu_shares: 64
@@ -85,6 +87,13 @@ services:
     # Web monitoring port
     ports:
       - "18080:18080"
+
+    volumes:
+      - /dev/hugepages:/dev/hugepages
+      # Optional Bare Metal MSR access:
+      # - /dev/cpu:/dev/cpu
+      # Persist config.json & algo-perf benchmark for instant restarts:
+      - /opt/xmrig-data:/xmrig
 ```
 
 ---
@@ -135,6 +144,35 @@ docker run --rm asaddon/xmrig-mo --bench=250K --threads=8
 # Test 12 threads
 docker run --rm asaddon/xmrig-mo --bench=250K --threads=12
 ```
+
+### 4. Skip Startup Calibration by Persisting `config.json` (Instant Restarts)
+On startup, MoneroOcean tests your CPU across ~15 algorithms and records the hashrates into an internal table called `"algo-perf"`. Because Docker containers have ephemeral filesystems, recreating or updating the container destroys this data, forcing XMRig to spend **3 to 5 minutes recalibrating on every single boot**.
+
+To run the calibration once and **skip it on every future restart**:
+
+1. **Pre-seed a minimal `config.json` on the host:**
+   ```bash
+   sudo mkdir -p /opt/xmrig-data
+   echo "{}" | sudo tee /opt/xmrig-data/config.json
+   sudo chmod 666 /opt/xmrig-data/config.json
+   ```
+   *(XMRig requires the file to physically exist at boot to bind its save path; an empty `{}` JSON object allows RapidJSON to initialize and prepare for saving).*
+
+2. **Mount the directory and pass `-c /xmrig/config.json`:**
+   In your `docker-compose.yml`:
+   ```yaml
+       environment:
+         - EXTRA_ARGS=--tls --cpu-priority 0 --cpu-max-threads-hint 100 -c /xmrig/config.json
+       volumes:
+         - /opt/xmrig-data:/xmrig
+   ```
+
+3. **Verify:**
+   After the first run finishes its initial calibration, XMRig will log:
+   ```text
+   config   configuration saved to: "/xmrig/config.json"
+   ```
+   From that moment on, all restarts, reboots, and container updates will load `"algo-perf"`, **skip the calibration round completely, and begin mining within 2 seconds**.
 
 ---
 
