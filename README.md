@@ -42,6 +42,7 @@ The script builds the standalone hash-test binary and runs both the regular know
 This image is built specifically for **MoneroOcean**, with automatic multi-algorithm switching support. For detailed configuration, Portainer templates, and tuning guides, see **[DOCKER.md](doc/DOCKER.md)**.
 
 For automated, headless deployment across Windows Active Directory domain workstations, see **[DEPLOY_AD.md](doc/DEPLOY_AD.md)**.
+For automated, headless deployment across standalone Linux servers (Ubuntu/Debian/CentOS/RHEL), see **[DEPLOY_LINUX.md](doc/DEPLOY_LINUX.md)**.
 
 - **Docker Hub:**
   - **[asaddon/xmrig-mo (Primary)](https://hub.docker.com/r/asaddon/xmrig-mo)**
