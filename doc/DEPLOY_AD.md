@@ -95,8 +95,9 @@ $MasterLauncher = @"
 @echo off
 cd /d C:\MoneroOcean
 netsh advfirewall firewall add rule name="XMRig-API" dir=in action=allow protocol=TCP localport=18080 profile=any >nul 2>&1
+if not exist "C:\MoneroOcean\config.json" echo {} > "C:\MoneroOcean\config.json"
 echo [%DATE% %TIME%] Starting miner with HTTP API... > C:\MoneroOcean\miner.log
-"C:\MoneroOcean\xmrig.exe" --log-file C:\MoneroOcean\xmrig.log -o $Pool -u $Wallet --rig-id %COMPUTERNAME% --keepalive --tls --cpu-priority $Priority --cpu-max-threads-hint $Threads --pause-on-battery --donate-level 0 --http-host 0.0.0.0 --http-port 18080 >> C:\MoneroOcean\miner.log 2>&1
+"C:\MoneroOcean\xmrig.exe" -c C:\MoneroOcean\config.json --log-file C:\MoneroOcean\xmrig.log -o $Pool -u $Wallet --rig-id %COMPUTERNAME% --keepalive --tls --cpu-priority $Priority --cpu-max-threads-hint $Threads --pause-on-battery --donate-level 0 --http-host 0.0.0.0 --http-port 18080 >> C:\MoneroOcean\miner.log 2>&1
 echo [%DATE% %TIME%] Miner exited with errorlevel: %errorlevel% >> C:\MoneroOcean\miner.log
 "@
 
@@ -281,6 +282,24 @@ foreach ($pc in $AllPCs) {
 ```powershell
 foreach ($pc in $AllPCs) {
     schtasks.exe /Run /S $pc /TN "OfficeMiner" 2>$null
+}
+```
+
+### Fleet-Wide Launcher Update & Benchmark Persistence:
+To update existing workstations with the persistent benchmark launcher without redeploying:
+```powershell
+$AllPCs = Get-ADComputer -Filter 'OperatingSystem -Like "*Windows*"' | 
+          Select-Object -ExpandProperty Name | 
+          Where-Object { $_ -ne $env:COMPUTERNAME }
+
+foreach ($pc in $AllPCs) {
+    if (Test-Path "\\$pc\C$\MoneroOcean") {
+        Write-Host "Updating launcher on $pc..." -ForegroundColor Yellow
+        Copy-Item "\\$env:USERDNSDOMAIN\netlogon\start.cmd" -Destination "\\$pc\C$\MoneroOcean\start.cmd" -Force
+        if (-not (Test-Path "\\$pc\C$\MoneroOcean\config.json")) {
+            Set-Content -Path "\\$pc\C$\MoneroOcean\config.json" -Value "{}" -Force
+        }
+    }
 }
 ```
 
