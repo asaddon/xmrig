@@ -77,9 +77,8 @@ services:
       - POOL_PASS=x
 
       # Additional CLI options:
-      # - Use --cpu-max-threads-hint 100 (or 80 for shared VMs)
-      # - Pass -c /xmrig/config.json to persist algorithm benchmarks across restarts
-      - EXTRA_ARGS=--tls --cpu-priority 0 --cpu-max-threads-hint 100 --http-host 0.0.0.0 --http-port 18080 -c /xmrig/config.json
+      # Use --cpu-max-threads-hint 100 (or 80 for shared VMs)
+      - EXTRA_ARGS=--tls --cpu-priority 0 --cpu-max-threads-hint 100 --http-host 0.0.0.0 --http-port 18080
 
     # Low CPU weight ensures miner yields to host apps and other containers
     cpu_shares: 64
@@ -92,8 +91,11 @@ services:
       - /dev/hugepages:/dev/hugepages
       # Optional Bare Metal MSR access:
       # - /dev/cpu:/dev/cpu
-      # Persist config.json & algo-perf benchmark for instant restarts:
-      - /opt/xmrig-data:/xmrig
+      # Persist config.json & algo-perf benchmark automatically across container updates:
+      - xmrig_data:/xmrig
+
+volumes:
+  xmrig_data:
 ```
 
 ---
@@ -106,8 +108,9 @@ services:
 | `WALLET_ADDRESS` | *(Configured default)* | Your Monero (`4...` or `8...`) wallet address. |
 | `RIG_ID` | `Office-Server` | Worker name displayed on pool dashboard. |
 | `POOL_PASS` | `x` | Pool password (or custom diff like `x~50000`). |
-| `EXTRA_ARGS` | *(None)* | Extra flags passed directly to `xmrig` (e.g. `--threads 8`, `--cpu-priority 0`). |
+| `EXTRA_ARGS` | *(None)* | Extra flags passed directly to `xmrig` (e.g. `--cpu-max-threads-hint 80`, `--cpu-priority 0`). |
 | `HTTP_PORT` | `18080` | Internal port for the HTTP JSON/Web API. |
+| `CONFIG_FILE` | `/xmrig/config.json` | Persistent config file path (auto-seeded on first boot to save `algo-perf` benchmarks). |
 
 ---
 
@@ -146,33 +149,24 @@ docker run --rm asaddon/xmrig-mo --bench=250K --threads=12
 ```
 
 ### 4. Skip Startup Calibration by Persisting `config.json` (Instant Restarts)
-On startup, MoneroOcean tests your CPU across ~15 algorithms and records the hashrates into an internal table called `"algo-perf"`. Because Docker containers have ephemeral filesystems, recreating or updating the container destroys this data, forcing XMRig to spend **3 to 5 minutes recalibrating on every single boot**.
+On startup, MoneroOcean tests your CPU across ~15 algorithms and records the hashrates into an internal table called `"algo-perf"`. Because Docker containers have ephemeral filesystems, recreating or updating a container without a persistent volume forces XMRig to spend **3 to 5 minutes recalibrating on every single boot**.
 
-To run the calibration once and **skip it on every future restart**:
+The container entrypoint automatically seeds `/xmrig/config.json` on first boot and passes `-c /xmrig/config.json` **before** your environment variables — meaning saved `algo-perf` benchmarks are loaded automatically while any changes to `WALLET_ADDRESS`, `RIG_ID`, `POOL_URL`, or `EXTRA_ARGS` still take effect immediately.
 
-1. **Pre-seed a minimal `config.json` on the host:**
-   ```bash
-   sudo mkdir -p /opt/xmrig-data
-   echo "{}" | sudo tee /opt/xmrig-data/config.json
-   sudo chmod 666 /opt/xmrig-data/config.json
-   ```
-   *(XMRig requires the file to physically exist at boot to bind its save path; an empty `{}` JSON object allows RapidJSON to initialize and prepare for saving).*
+All you need is a persistent volume mounted at `/xmrig` (either a Docker named volume or a host bind mount):
 
-2. **Mount the directory and pass `-c /xmrig/config.json`:**
-   In your `docker-compose.yml`:
-   ```yaml
-       environment:
-         - EXTRA_ARGS=--tls --cpu-priority 0 --cpu-max-threads-hint 100 -c /xmrig/config.json
-       volumes:
-         - /opt/xmrig-data:/xmrig
-   ```
+```yaml
+    volumes:
+      - xmrig_data:/xmrig
+      # Or use a host directory (no manual file creation required):
+      # - /opt/xmrig-data:/xmrig
+```
 
-3. **Verify:**
-   After the first run finishes its initial calibration, XMRig will log:
-   ```text
-   config   configuration saved to: "/xmrig/config.json"
-   ```
-   From that moment on, all restarts, reboots, and container updates will load `"algo-perf"`, **skip the calibration round completely, and begin mining within 2 seconds**.
+After the first run finishes its initial calibration, XMRig will log:
+```text
+config   configuration saved to: "/xmrig/config.json"
+```
+From that moment on, all restarts, reboots, and image updates will load `"algo-perf"`, **skip the calibration round completely, and begin mining within 2 seconds**. *(To force a fresh calibration after changing CPU limits, pass `--rebench-algo` in `EXTRA_ARGS` or delete `config.json`.)*
 
 ---
 
