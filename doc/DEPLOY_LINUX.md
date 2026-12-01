@@ -1,8 +1,8 @@
 # Automated Linux Headless Server Deployment Guide
 
-An enterprise-ready, automated guide and Bash script for deploying, tuning, and managing headless workers across Linux servers (Ubuntu, Debian, CentOS, AlmaLinux, Rocky, Fedora, RHEL, and Arch).
+An enterprise-ready, automated guide and Bash script for deploying, tuning, managing, and uninstalling headless workers across Linux servers (Ubuntu, Debian, CentOS, AlmaLinux, Rocky, Fedora, RHEL, Amazon Linux, and Arch).
 
-This setup runs as a native **`systemd` service**, tunes **100% Huge Pages**, enables **MSR kernel tweaks**, sets memory lock limits, dynamically uses the server's **`$(hostname)`**, and configures the **HTTP API** for remote monitoring via [workers.xmrig.info](https://workers.xmrig.info/).
+This setup runs as a native **`systemd` service**, auto-scales **Huge Pages** to your server's RAM, enables **MSR kernel tweaks**, persists **`algo-perf` benchmarks** in `/opt/xmrig/config.json`, supports **interactive runtime prompts** (even over `curl | sudo bash`), keeps the **HTTP API / Web UI off by default** (toggleable with `--webui`), and includes a clean **1-line `--uninstall`** mode.
 
 ---
 
@@ -10,6 +10,7 @@ This setup runs as a native **`systemd` service**, tunes **100% Huge Pages**, en
 - [Architecture Overview](#architecture-overview)
 - [Key Features](#key-features)
 - [1-Line Fast Deployment](#1-line-fast-deployment)
+- [CLI Options Reference](#cli-options-reference)
 - [The Complete Deployment Script (`deploy-linux.sh`)](#the-complete-deployment-script-deploy-linuxsh)
 - [Multi-Server Fleet Deployment (SSH Loop)](#multi-server-fleet-deployment-ssh-loop)
 - [Systemd Fleet Management & Controls](#systemd-fleet-management--controls)
@@ -24,42 +25,44 @@ This setup runs as a native **`systemd` service**, tunes **100% Huge Pages**, en
                       [ Management Workstation / Controller ]
                                        |
                    +-------------------+-------------------+
-                   | (SSH root@server / bash deploy.sh)    |
+                   | (SSH root@server / curl | sudo bash)  |
                    v                                       v
          [ Linux Server A ]                      [ Linux Server B ]
          - /opt/xmrig/                           - /opt/xmrig/
-           ├── xmrig                               ├── xmrig
-           └── config.json (or systemd CLI)        └── config.json (or systemd CLI)
+           ├── xmrig (lin-compat latest)           ├── xmrig (lin-compat latest)
+           ├── config.json (saved algo-perf)       ├── config.json (saved algo-perf)
+           └── xmrig.log                           └── xmrig.log
          - Systemd Service: xmrig.service        - Systemd Service: xmrig.service
            (Starts at boot as background daemon)   (Starts at boot as background daemon)
-         - 100% Huge Pages Allocated             - 100% Huge Pages Allocated
+         - RAM-Scaled Huge Pages Allocated       - RAM-Scaled Huge Pages Allocated
          - MSR Kernel Module Enabled             - MSR Kernel Module Enabled
+         - Optional HTTP API (Off by default)    - Optional HTTP API (Off by default)
 ```
 
 ---
 
 ## Key Features
 
-* **Native Systemd Service:** Automatically starts on system boot, handles graceful restarts, and runs completely detached in the background.
-* **100% Huge Pages Automation:** Automatically calculates required memory, allocates Huge Pages via `sysctl`, and makes them permanent across reboots in `/etc/sysctl.d/99-hugepages.conf`.
-* **MSR Hardware Tweaks:** Loads the `msr` kernel module with `allow_writes=on` and persists it across reboots in `/etc/modules-load.d/msr.conf` (adds ~10–15% hashrate on Ryzen and Intel).
-* **Memory Lock Permissions:** Automatically configures unlimited memory locking (`memlock unlimited`) in `/etc/security/limits.d/99-xmrig.conf` so the miner can allocate Huge Pages without root runtime dependency.
-* **Persistent Benchmark Calibration:** Auto-seeds `/opt/xmrig/config.json` (preserving any existing file across upgrades) and passes `-c /opt/xmrig/config.json` first, so `algo-perf` calibration is saved once and skipped on every future reboot while CLI flags remain authoritative.
-* **Dynamic Hostname Tagging:** Uses `--rig-id $(hostname)` so each server identifies itself under its unique hostname on the pool dashboard.
-* **Optional HTTP API & Firewall (Off by Default):** Disabled by default for security on cloud/public servers. Pass `--webui` (or answer `y` at the prompt) to bind `0.0.0.0:18080` and automatically open the port on **UFW** or **Firewalld**.
+* **Native Systemd Service:** Automatically starts on system boot, runs at `CPUSchedulingPolicy=idle` so it yields immediately to server workloads, and restarts automatically on failure.
+* **RAM-Aware Huge Pages Automation:** Reads `/proc/meminfo` and auto-scales `vm.nr_hugepages` permanently in `/etc/sysctl.d/99-hugepages.conf` (`1280` pages on ≥ 4 GB RAM, `1168` on 3–4 GB, `128` on 1.5–3 GB, `64` on < 1.5 GB) so small 1–2 GB VMs never run out of memory.
+* **MSR Hardware Tweaks:** Loads the `msr` kernel module with `allow_writes=on` and persists it across reboots in `/etc/modules-load.d/msr.conf` (adds ~10–15% hashrate on Ryzen and Intel, while safely skipping on VMs without MSR access).
+* **Memory Lock Permissions:** Automatically configures unlimited memory locking (`memlock unlimited`) in `/etc/security/limits.d/99-xmrig.conf`.
+* **Auto-Latest Release & Zero-Leftover Cleanup:** Queries GitHub's latest release API for the `lin-compat` glibc-2.12 compatible binary (with automatic fallbacks), preserves existing `config.json` on upgrades, and deletes all temporary archives/folders after installation.
+* **Persistent Benchmark Calibration:** Auto-seeds `/opt/xmrig/config.json` and passes `-c /opt/xmrig/config.json` first, so `algo-perf` calibration is saved once and skipped on every future reboot while CLI flags remain authoritative.
+* **Interactive Runtime Prompts (`curl | bash` Safe):** Prompts via `/dev/tty` for **Wallet Address**, **Rig Name** (defaults to `$(hostname)`), **CPU Hint** (1–100%), and **Web UI** toggle — or skips prompts automatically when flags or `--non-interactive` are passed.
+* **Optional HTTP API & Firewall (Off by Default):** Disabled by default for security on cloud/public servers. Pass `--webui` (or answer `y` at the prompt) to bind `0.0.0.0:18080` and automatically open the port on **UFW** or **Firewalld** for [workers.xmrig.info](https://workers.xmrig.info/).
+* **1-Command Clean Uninstall:** Pass `--uninstall` to stop/remove the service, delete `/opt/xmrig`, reset Huge Pages (`vm.nr_hugepages=0`), clean up sysctl/MSR/memlock configs, and close the firewall port.
 
 ---
 
 ## 1-Line Fast Deployment
 
-To deploy interactively to any fresh Linux server (it will prompt you for the **Wallet Address**, **Rig Name**, **CPU Hint**, and whether to enable the **Web UI** — press Enter to accept defaults):
-
+### Interactive Install (Prompts for Wallet, Rig Name, CPU Hint & Web UI)
 ```bash
 curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-linux.sh | sudo bash
 ```
 
-Or pass everything upfront with no prompts:
-
+### Non-Interactive / Headless Install
 ```bash
 curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-linux.sh | sudo bash -s -- \
   --wallet "YOUR_WALLET_ADDRESS" \
@@ -69,7 +72,30 @@ curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-lin
   --no-webui
 ```
 
-*(Replace `YOUR_WALLET_ADDRESS` with your actual wallet address. Set `--hint 80` on shared cloud VMs to keep 1–2 cores free, or pass `--webui` to enable the HTTP monitoring API on port `18080`).*
+*(Set `--hint 80` on shared cloud VMs to keep 1–2 cores free, or pass `--webui` to enable the HTTP monitoring API on port `18080`).*
+
+### 1-Line Uninstall
+```bash
+curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-linux.sh | sudo bash -s -- --uninstall
+```
+
+---
+
+## CLI Options Reference
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--wallet <ADDR>` | Built-in default wallet | Monero payout address (prompted interactively if omitted). |
+| `--pool <HOST:PORT>` | `gulf.moneroocean.stream:20004` | Stratum pool URL (TLS enabled). |
+| `--rig-id <NAME>` | `$(hostname)` | Worker name shown on the pool dashboard (prompted if omitted). |
+| `--hint <1-100>` | `100` | `--cpu-max-threads-hint` percentage (`100` bare metal, `75-80` shared VMs). |
+| `--priority <0-5>` | `0` | Process CPU priority (`0` = idle background). |
+| `--webui` / `--enable-webui` | Disabled | Enable HTTP API (`0.0.0.0:18080`) and open the firewall port. |
+| `--no-webui` / `--disable-webui` | Disabled | Explicitly keep HTTP API disabled without prompting. |
+| `--http-port <PORT>` | `18080` | Custom HTTP API port (automatically enables Web UI). |
+| `--version <TAG>` | `latest` | Pin a specific release tag (e.g. `v6.27.1`) instead of auto-detecting latest. |
+| `-y` / `--non-interactive` | Off | Skip all runtime prompts and use defaults/CLI flags (ideal for SSH loops). |
+| `--uninstall` | Off | Completely remove XMRig, systemd service, sysctl/MSR configs, and free Huge Pages. |
 
 ---
 
@@ -508,6 +534,11 @@ On Linux systems with high RAM counts, 1GB huge pages can reduce TLB cache misse
 | Symptom / Log Entry | Cause | Resolution |
 | :--- | :--- | :--- |
 | `HUGE PAGES unavailable` | Memory fragmented or permission denied | Verify `/etc/security/limits.d/99-xmrig.conf` has `memlock unlimited` and reboot. |
-| `FAILED TO APPLY MSR MOD` | Secure Boot active or `msr.allow_writes` blocked | Run `echo 1 > /sys/module/msr/parameters/allow_writes` or disable Secure Boot in UEFI. |
-| `HTTP API bind failed` | Port 18080 already in use by another app | Change `--http-port` in `/etc/systemd/system/xmrig.service` to another port (e.g. `18081`). |
-| `Failed to fetch` on web dashboard | Firewall blocking inbound TCP 18080 | Run `sudo ufw allow 18080/tcp` (Ubuntu) or `sudo firewall-cmd --add-port=18080/tcp --permanent` (CentOS/RHEL). |
+| `not enough memory for RandomX dataset` | Server has < 2.5 GB free RAM (e.g. 1–2 GB VM) | Normal on small VMs — XMRig falls back to slow mode and MoneroOcean switches to lighter algos (`panthera`, `argon2`, `cn-pico`). `deploy-linux.sh` automatically caps Huge Pages on < 3 GB servers to avoid OOM. |
+| `FAILED TO APPLY MSR MOD` | Secure Boot active, cloud hypervisor restriction, or `msr.allow_writes` blocked | On bare metal, run `echo 1 > /sys/module/msr/parameters/allow_writes` or disable Secure Boot in UEFI. On cloud VMs this is harmless and expected. |
+| `HTTP API bind failed` | Port 18080 already in use by another app | Re-run with `--http-port 18081` (or disable with `--no-webui`). |
+| `Failed to fetch` on web dashboard | Web UI disabled by default or firewall blocking port | Re-run with `--webui` to enable port `18080` and open UFW/Firewalld, and ensure your cloud Security Group allows inbound TCP `18080`. |
+
+> [!WARNING]
+> **Burstable Cloud Instances (e.g. AWS `t3.micro` / `t3.small`):**
+> AWS `t3.*` instances default to **T3 Unlimited**, which bills extra per vCPU-hour once burst CPU credits deplete (~1–2 hours of continuous mining). Avoid mining on burstable instances or verify your credit specification is set to `Standard`.
