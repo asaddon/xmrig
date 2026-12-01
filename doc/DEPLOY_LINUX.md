@@ -43,8 +43,8 @@ This setup runs as a native **`systemd` service**, auto-scales **Huge Pages** to
 
 ## Key Features
 
-* **Native Systemd Service:** Automatically starts on system boot, runs at `CPUSchedulingPolicy=idle` so it yields immediately to server workloads, and restarts automatically on failure.
-* **RAM-Aware Huge Pages Automation:** Reads `/proc/meminfo` and auto-scales `vm.nr_hugepages` permanently in `/etc/sysctl.d/99-hugepages.conf` (`1280` pages on ≥ 4 GB RAM, `1168` on 3–4 GB, `128` on 1.5–3 GB, `64` on < 1.5 GB) so small 1–2 GB VMs never run out of memory.
+* **Native Systemd Service & OOM Protection:** Automatically starts on system boot, runs at `CPUSchedulingPolicy=idle` and `OOMScoreAdjust=1000` so it always yields CPU and memory to host applications first.
+* **Available-RAM Huge Pages & RandomX Auto-Scaling:** Measures actual **available RAM** (`MemAvailable` + existing Huge Pages) rather than raw total RAM. On servers with ≥ 2.8 GB free RAM it enables full RandomX fast mode (`1168`–`1280` Huge Pages); on busy app servers or 1–2 GB VMs (< 2.8 GB free) it automatically switches to **`--randomx-mode=light`** (256 MB instead of 2.3 GB) and caps Huge Pages (`64`–`128`) to prevent OOM kills.
 * **MSR Hardware Tweaks:** Loads the `msr` kernel module with `allow_writes=on` and persists it across reboots in `/etc/modules-load.d/msr.conf` (adds ~10–15% hashrate on Ryzen and Intel, while safely skipping on VMs without MSR access).
 * **Memory Lock Permissions:** Automatically configures unlimited memory locking (`memlock unlimited`) in `/etc/security/limits.d/99-xmrig.conf`.
 * **Auto-Latest Release & Zero-Leftover Cleanup:** Queries GitHub's latest release API for the `lin-compat` glibc-2.12 compatible binary (with automatic fallbacks), preserves existing `config.json` on upgrades, and deletes all temporary archives/folders after installation.
@@ -90,6 +90,7 @@ curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-lin
 | `--rig-id <NAME>` | `$(hostname)` | Worker name shown on the pool dashboard (prompted if omitted). |
 | `--hint <1-100>` | `100` | `--cpu-max-threads-hint` percentage (`100` bare metal, `75-80` shared VMs). |
 | `--priority <0-5>` | `0` | Process CPU priority (`0` = idle background). |
+| `--randomx-mode <MODE>` | Auto-detected | Force `auto`, `fast`, or `light` (`light` is selected automatically when available RAM < 2.8 GB). |
 | `--webui` / `--enable-webui` | Disabled | Enable HTTP API (`0.0.0.0:18080`) and open the firewall port. |
 | `--no-webui` / `--disable-webui` | Disabled | Explicitly keep HTTP API disabled without prompting. |
 | `--http-port <PORT>` | `18080` | Custom HTTP API port (automatically enables Web UI). |
@@ -121,6 +122,7 @@ CPU_HINT="100"      # 100 for dedicated bare metal; 75-80 for shared cloud VMs
 PRIORITY="0"        # 0 = OS idle background priority
 ENABLE_WEBUI="0"    # 0 = disabled (default), 1 = enabled
 HTTP_PORT="18080"
+RANDOMX_MODE=""     # empty = auto-select based on available RAM (auto vs light)
 INSTALL_DIR="/opt/xmrig"
 XMRIG_VERSION="latest"
 
@@ -139,6 +141,7 @@ while [[ $# -gt 0 ]]; do
     --rig-id)             RIG_ID="$2"; RIG_ID_SET=1; shift 2 ;;
     --hint)               CPU_HINT="$2"; CPU_HINT_SET=1; shift 2 ;;
     --priority)           PRIORITY="$2"; shift 2 ;;
+    --randomx-mode)       RANDOMX_MODE="$2"; shift 2 ;;
     --webui|--enable-webui)    ENABLE_WEBUI=1; WEBUI_SET=1; shift 1 ;;
     --no-webui|--disable-webui) ENABLE_WEBUI=0; WEBUI_SET=1; shift 1 ;;
     --http-port)          HTTP_PORT="$2"; ENABLE_WEBUI=1; WEBUI_SET=1; shift 2 ;;
@@ -261,19 +264,36 @@ elif command -v yum &>/dev/null; then
     yum install -y -q curl tar gzip msr-tools >/dev/null 2>&1 || yum install -y -q curl tar gzip >/dev/null 2>&1
 fi
 
-# 3. Configure Huge Pages (Auto-scaled by System RAM, Permanent & Immediate)
-TOTAL_MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
-if (( TOTAL_MEM_MB >= 4096 )); then
-    HUGEPAGES=1280   # 2.5 GB — full RandomX dataset + scratchpads
-elif (( TOTAL_MEM_MB >= 3072 )); then
-    HUGEPAGES=1168   # ~2.3 GB — fits RandomX dataset on 3-4 GB servers
-elif (( TOTAL_MEM_MB >= 1536 )); then
-    HUGEPAGES=128    # 256 MB — safe for 2 GB VMs (avoids OOM)
+# 3. Configure Huge Pages & RandomX Mode (Auto-scaled by Available RAM)
+# Stop any running xmrig first so its memory is counted as available on re-runs
+systemctl stop xmrig.service >/dev/null 2>&1 || true
+
+AVAIL_MEM_MB=$(awk '
+  /^MemAvailable:/    { avail=$2 }
+  /^HugePages_Total:/ { hp_tot=$2 }
+  /^Hugepagesize:/    { hp_kb=$2 }
+  END { print int((avail + (hp_tot * hp_kb)) / 1024) }
+' /proc/meminfo 2>/dev/null || echo 0)
+
+if (( AVAIL_MEM_MB >= 3800 )); then
+    HUGEPAGES=1280          # 2.5 GB — full RandomX fast dataset + scratchpads
+    AUTO_RX_MODE="auto"
+elif (( AVAIL_MEM_MB >= 2800 )); then
+    HUGEPAGES=1168          # ~2.3 GB — fits RandomX fast dataset on 3-4 GB free RAM
+    AUTO_RX_MODE="auto"
+elif (( AVAIL_MEM_MB >= 1536 )); then
+    HUGEPAGES=128           # 256 MB — safe for low available RAM (prevents OOM)
+    AUTO_RX_MODE="light"
 else
-    HUGEPAGES=64     # 128 MB — safe for 1 GB VMs (e.g. t3.micro)
+    HUGEPAGES=64            # 128 MB — safe for 1 GB VMs or busy app servers
+    AUTO_RX_MODE="light"
 fi
 
-echo "[+] Configuring Huge Pages (${HUGEPAGES} pages / $((HUGEPAGES * 2)) MB for ${TOTAL_MEM_MB} MB total RAM)..."
+if [[ -z "$RANDOMX_MODE" ]]; then
+    RANDOMX_MODE="$AUTO_RX_MODE"
+fi
+
+echo "[+] Configuring Huge Pages (${HUGEPAGES} pages / $((HUGEPAGES * 2)) MB for ${AVAIL_MEM_MB} MB available RAM; RandomX mode: ${RANDOMX_MODE})..."
 sysctl -w "vm.nr_hugepages=${HUGEPAGES}" >/dev/null 2>&1 || true
 cat << EOF > /etc/sysctl.d/99-hugepages.conf
 vm.nr_hugepages=${HUGEPAGES}
@@ -360,7 +380,7 @@ fi
 
 # 7. Configure Systemd Service
 echo "[+] Registering Systemd service (xmrig.service)..."
-EXEC_CMD="$INSTALL_DIR/xmrig -c $INSTALL_DIR/config.json -o $POOL -u $WALLET --rig-id $RIG_ID --keepalive --tls --cpu-priority $PRIORITY --cpu-max-threads-hint $CPU_HINT --donate-level 0"
+EXEC_CMD="$INSTALL_DIR/xmrig -c $INSTALL_DIR/config.json -o $POOL -u $WALLET --rig-id $RIG_ID --keepalive --tls --cpu-priority $PRIORITY --cpu-max-threads-hint $CPU_HINT --randomx-mode=$RANDOMX_MODE --donate-level 0"
 if [[ "$ENABLE_WEBUI" -eq 1 ]]; then
     EXEC_CMD="$EXEC_CMD --http-host 0.0.0.0 --http-port $HTTP_PORT"
 fi
@@ -379,6 +399,7 @@ ExecStart=$EXEC_CMD
 Restart=always
 RestartSec=10
 LimitMEMLOCK=infinity
+OOMScoreAdjust=1000
 CPUSchedulingPolicy=idle
 
 [Install]
