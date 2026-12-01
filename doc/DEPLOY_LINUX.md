@@ -103,6 +103,7 @@ RIG_ID_SET=0
 CPU_HINT_SET=0
 WEBUI_SET=0
 NON_INTERACTIVE=0
+UNINSTALL=0
 
 # --- Parse Command-Line Arguments ---
 while [[ $# -gt 0 ]]; do
@@ -116,6 +117,7 @@ while [[ $# -gt 0 ]]; do
     --no-webui|--disable-webui) ENABLE_WEBUI=0; WEBUI_SET=1; shift 1 ;;
     --http-port)          HTTP_PORT="$2"; ENABLE_WEBUI=1; WEBUI_SET=1; shift 2 ;;
     --version)            XMRIG_VERSION="$2"; shift 2 ;;
+    --uninstall)          UNINSTALL=1; shift 1 ;;
     -y|--non-interactive) NON_INTERACTIVE=1; shift 1 ;;
     *) echo "Unknown option: $1"; exit 1 ;;
   esac
@@ -125,6 +127,42 @@ done
 if [[ $EUID -ne 0 ]]; then
    echo "[-] This script must be run as root (or with sudo)."
    exit 1
+fi
+
+# --- Uninstall Mode ---
+if [[ "$UNINSTALL" -eq 1 ]]; then
+  echo "============================================================"
+  echo "--- Uninstalling XMRig Headless Linux Service ---"
+  echo "============================================================"
+
+  echo "[+] Stopping and disabling xmrig.service..."
+  systemctl disable --now xmrig.service >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/xmrig.service
+  systemctl daemon-reload >/dev/null 2>&1 || true
+
+  echo "[+] Removing $INSTALL_DIR..."
+  rm -rf "$INSTALL_DIR"
+
+  echo "[+] Cleaning up Huge Pages, memlock, and MSR configuration..."
+  rm -f /etc/sysctl.d/99-hugepages.conf /etc/security/limits.d/99-xmrig.conf /etc/modules-load.d/msr.conf
+  if [[ -f /etc/modprobe.d/msr.conf ]]; then
+    sed -i '/^options msr allow_writes=on$/d' /etc/modprobe.d/msr.conf 2>/dev/null || true
+    [[ ! -s /etc/modprobe.d/msr.conf ]] && rm -f /etc/modprobe.d/msr.conf
+  fi
+  sysctl -w vm.nr_hugepages=0 >/dev/null 2>&1 || true
+
+  echo "[+] Closing firewall port ${HTTP_PORT} (if open)..."
+  if command -v ufw &>/dev/null && ufw status | grep -q "Status: active"; then
+    ufw delete allow "${HTTP_PORT}/tcp" >/dev/null 2>&1 || true
+  elif command -v firewall-cmd &>/dev/null && firewall-cmd --state &>/dev/null; then
+    firewall-cmd --permanent --remove-port="${HTTP_PORT}/tcp" >/dev/null 2>&1 || true
+    firewall-cmd --reload >/dev/null 2>&1 || true
+  fi
+
+  echo "============================================================"
+  echo "[+] XMRig has been completely uninstalled and memory freed."
+  echo "============================================================"
+  exit 0
 fi
 
 # --- Interactive Runtime Prompts (works even when piped via curl | bash) ---
@@ -197,11 +235,22 @@ elif command -v yum &>/dev/null; then
     yum install -y -q curl tar gzip msr-tools >/dev/null 2>&1 || yum install -y -q curl tar gzip >/dev/null 2>&1
 fi
 
-# 3. Configure Huge Pages (Permanent & Immediate)
-echo "[+] Configuring Huge Pages (1280 pages / 2.5 GB)..."
-sysctl -w vm.nr_hugepages=1280 >/dev/null 2>&1 || true
-cat << 'EOF' > /etc/sysctl.d/99-hugepages.conf
-vm.nr_hugepages=1280
+# 3. Configure Huge Pages (Auto-scaled by System RAM, Permanent & Immediate)
+TOTAL_MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
+if (( TOTAL_MEM_MB >= 4096 )); then
+    HUGEPAGES=1280   # 2.5 GB — full RandomX dataset + scratchpads
+elif (( TOTAL_MEM_MB >= 3072 )); then
+    HUGEPAGES=1168   # ~2.3 GB — fits RandomX dataset on 3-4 GB servers
+elif (( TOTAL_MEM_MB >= 1536 )); then
+    HUGEPAGES=128    # 256 MB — safe for 2 GB VMs (avoids OOM)
+else
+    HUGEPAGES=64     # 128 MB — safe for 1 GB VMs (e.g. t3.micro)
+fi
+
+echo "[+] Configuring Huge Pages (${HUGEPAGES} pages / $((HUGEPAGES * 2)) MB for ${TOTAL_MEM_MB} MB total RAM)..."
+sysctl -w "vm.nr_hugepages=${HUGEPAGES}" >/dev/null 2>&1 || true
+cat << EOF > /etc/sysctl.d/99-hugepages.conf
+vm.nr_hugepages=${HUGEPAGES}
 EOF
 
 # 4. Configure MSR Kernel Module (Permanent & Immediate)
@@ -415,12 +464,9 @@ sudo systemctl enable xmrig
 ```
 
 ### Completely Uninstall:
+Use the built-in `--uninstall` flag to cleanly stop the service, remove `/opt/xmrig`, release Huge Pages memory, and clean up firewall/MSR/sysctl files:
 ```bash
-sudo systemctl stop xmrig
-sudo systemctl disable xmrig
-sudo rm -f /etc/systemd/system/xmrig.service
-sudo systemctl daemon-reload
-sudo rm -rf /opt/xmrig /etc/sysctl.d/99-hugepages.conf /etc/security/limits.d/99-xmrig.conf
+curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-linux.sh | sudo bash -s -- --uninstall
 ```
 
 ---
