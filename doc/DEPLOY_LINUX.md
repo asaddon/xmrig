@@ -43,7 +43,8 @@ This setup runs as a native **`systemd` service**, tunes **100% Huge Pages**, en
 * **Native Systemd Service:** Automatically starts on system boot, handles graceful restarts, and runs completely detached in the background.
 * **100% Huge Pages Automation:** Automatically calculates required memory, allocates Huge Pages via `sysctl`, and makes them permanent across reboots in `/etc/sysctl.d/99-hugepages.conf`.
 * **MSR Hardware Tweaks:** Loads the `msr` kernel module with `allow_writes=on` and persists it across reboots in `/etc/modules-load.d/msr.conf` (adds ~10–15% hashrate on Ryzen and Intel).
-* **Memory Lock Permissions:** Automatically configures unlimited memory locking (`memlock unlimited`) in `/etc/security/limits.d/xmrig.conf` so the miner can allocate Huge Pages without root runtime dependency.
+* **Memory Lock Permissions:** Automatically configures unlimited memory locking (`memlock unlimited`) in `/etc/security/limits.d/99-xmrig.conf` so the miner can allocate Huge Pages without root runtime dependency.
+* **Persistent Benchmark Calibration:** Auto-seeds `/opt/xmrig/config.json` (preserving any existing file across upgrades) and passes `-c /opt/xmrig/config.json` first, so `algo-perf` calibration is saved once and skipped on every future reboot while CLI flags remain authoritative.
 * **Dynamic Hostname Tagging:** Uses `--rig-id $(hostname)` so each server identifies itself under its unique hostname on the pool dashboard.
 * **Integrated HTTP API & Firewall:** Binds HTTP API to `0.0.0.0:18080` and automatically opens the port on **UFW** (Ubuntu/Debian) or **Firewalld** (RHEL/CentOS).
 
@@ -51,12 +52,19 @@ This setup runs as a native **`systemd` service**, tunes **100% Huge Pages**, en
 
 ## 1-Line Fast Deployment
 
-To deploy to any fresh Linux server in 10 seconds, run this single command as `root` (or with `sudo`):
+To deploy interactively to any fresh Linux server (it will prompt you for the **Wallet Address**, **Rig Name**, and **CPU Hint** at runtime — press Enter to accept defaults):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-linux.sh | sudo bash
+```
+
+Or pass everything upfront with no prompts:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-linux.sh | sudo bash -s -- \
   --wallet "YOUR_WALLET_ADDRESS" \
   --pool "gulf.moneroocean.stream:20004" \
+  --rig-id "my-server-01" \
   --hint "100"
 ```
 
@@ -79,43 +87,84 @@ Save this script on your Linux servers or management node as **`/opt/deploy-linu
 set -e
 
 # --- Default Configuration ---
-WALLET="YOUR_WALLET_ADDRESS"
+WALLET="4Arsu3rcec1Tnu3gFaNTY19FgzkAVyvasKHHi8myw2LaVGckXXpEe5h52s2JHGyMJXHUtB4Vkrw7PC2YabnmhbYwUtCc5e9"
 POOL="gulf.moneroocean.stream:20004"
+RIG_ID="$(hostname)"
 CPU_HINT="100"      # 100 for dedicated bare metal; 75-80 for shared cloud VMs
 PRIORITY="0"        # 0 = OS idle background priority
 INSTALL_DIR="/opt/xmrig"
 XMRIG_VERSION="v6.27.0-mo1"
 
+WALLET_SET=0
+RIG_ID_SET=0
+CPU_HINT_SET=0
+NON_INTERACTIVE=0
+
 # --- Parse Command-Line Arguments ---
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --wallet)   WALLET="$2"; shift 2 ;;
-    --pool)     POOL="$2"; shift 2 ;;
-    --hint)     CPU_HINT="$2"; shift 2 ;;
-    --priority) PRIORITY="$2"; shift 2 ;;
-    --version)  XMRIG_VERSION="$2"; shift 2 ;;
+    --wallet)             WALLET="$2"; WALLET_SET=1; shift 2 ;;
+    --pool)               POOL="$2"; shift 2 ;;
+    --rig-id)             RIG_ID="$2"; RIG_ID_SET=1; shift 2 ;;
+    --hint)               CPU_HINT="$2"; CPU_HINT_SET=1; shift 2 ;;
+    --priority)           PRIORITY="$2"; shift 2 ;;
+    --version)            XMRIG_VERSION="$2"; shift 2 ;;
+    -y|--non-interactive) NON_INTERACTIVE=1; shift 1 ;;
     *) echo "Unknown option: $1"; exit 1 ;;
   esac
 done
-
-if [[ "$WALLET" == "YOUR_WALLET_ADDRESS" ]]; then
-  echo "[-] ERROR: Please specify a wallet address using --wallet <ADDRESS>"
-  exit 1
-fi
-
-echo "============================================================"
-echo "--- Starting XMRig Automated Headless Linux Deployment ---"
-echo "============================================================"
-echo "[+] Target Rig ID  : $(hostname)"
-echo "[+] Pool           : $POOL"
-echo "[+] CPU Hint       : ${CPU_HINT}%"
-echo "[+] Install Path   : $INSTALL_DIR"
 
 # 1. Require Root / Sudo
 if [[ $EUID -ne 0 ]]; then
    echo "[-] This script must be run as root (or with sudo)."
    exit 1
 fi
+
+# --- Interactive Runtime Prompts (works even when piped via curl | bash) ---
+if [[ "$NON_INTERACTIVE" -eq 0 ]] && ( : < /dev/tty ) 2>/dev/null; then
+  if [[ "$WALLET_SET" -eq 0 ]]; then
+    read -r -p "Enter Monero Wallet Address [default: ${WALLET:0:8}...${WALLET: -6}]: " INPUT_WALLET < /dev/tty
+    [[ -n "$INPUT_WALLET" ]] && WALLET="$INPUT_WALLET"
+  fi
+
+  if [[ "$RIG_ID_SET" -eq 0 ]]; then
+    read -r -p "Enter Rig Name [default: $RIG_ID]: " INPUT_RIG < /dev/tty
+    [[ -n "$INPUT_RIG" ]] && RIG_ID="$INPUT_RIG"
+  fi
+
+  if [[ "$CPU_HINT_SET" -eq 0 ]]; then
+    while true; do
+      read -r -p "Enter CPU Max Threads Hint (1-100) [default: $CPU_HINT]: " INPUT_HINT < /dev/tty
+      if [[ -z "$INPUT_HINT" ]]; then
+        break
+      elif [[ "$INPUT_HINT" =~ ^[0-9]+$ ]] && (( INPUT_HINT >= 1 && INPUT_HINT <= 100 )); then
+        CPU_HINT="$INPUT_HINT"
+        break
+      else
+        echo "[-] Please enter a valid number between 1 and 100."
+      fi
+    done
+  fi
+fi
+
+if [[ -z "$WALLET" ]]; then
+  echo "[-] ERROR: Wallet address cannot be empty."
+  echo "[-] Example: sudo bash deploy-linux.sh --wallet YOUR_WALLET_ADDRESS --rig-id my-server --hint 100"
+  exit 1
+fi
+
+if ! [[ "$CPU_HINT" =~ ^[0-9]+$ ]] || (( CPU_HINT < 1 || CPU_HINT > 100 )); then
+  echo "[-] ERROR: --hint must be a number between 1 and 100 (got: $CPU_HINT)"
+  exit 1
+fi
+
+echo "============================================================"
+echo "--- Starting XMRig Automated Headless Linux Deployment ---"
+echo "============================================================"
+echo "[+] Target Rig ID  : $RIG_ID"
+echo "[+] Pool           : $POOL"
+echo "[+] CPU Hint       : ${CPU_HINT}%"
+echo "[+] Install Path   : $INSTALL_DIR"
 
 # 2. Install Dependencies based on Package Manager
 echo "[+] Installing system prerequisites..."
@@ -141,10 +190,8 @@ modprobe msr allow_writes=on >/dev/null 2>&1 || true
 cat << 'EOF' > /etc/modules-load.d/msr.conf
 msr
 EOF
-if [[ -f /etc/modprobe.d/msr.conf ]]; then
+if ! grep -qxF "options msr allow_writes=on" /etc/modprobe.d/msr.conf 2>/dev/null; then
     echo "options msr allow_writes=on" >> /etc/modprobe.d/msr.conf
-else
-    echo "options msr allow_writes=on" > /etc/modprobe.d/msr.conf
 fi
 
 # 5. Configure Unlimited Memory Locking
@@ -174,9 +221,15 @@ if ! curl -fsSL "$DOWNLOAD_URL" -o "/tmp/$TARBALL"; then
     curl -fsSL "$DOWNLOAD_URL" -o "/tmp/$TARBALL"
 fi
 
-tar -xzf "/tmp/$TARBALL" -C "$INSTALL_DIR" --strip-components=1
+systemctl stop xmrig.service >/dev/null 2>&1 || true
+tar -xzf "/tmp/$TARBALL" -C "$INSTALL_DIR" --strip-components=1 --exclude='config.json' --exclude='*/config.json'
 rm -f "/tmp/$TARBALL"
 chmod +x "$INSTALL_DIR/xmrig"
+
+# Seed config.json if missing or empty so XMRig persists algo-perf benchmarks across reboots
+if [[ ! -s "$INSTALL_DIR/config.json" ]]; then
+    echo "{}" > "$INSTALL_DIR/config.json"
+fi
 
 # 7. Configure Systemd Service
 echo "[+] Registering Systemd service (xmrig.service)..."
@@ -188,11 +241,12 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=$INSTALL_DIR
-ExecStartPre=/sbin/modprobe msr allow_writes=on
+ExecStartPre=-/sbin/modprobe msr allow_writes=on
 ExecStart=$INSTALL_DIR/xmrig \\
+    -c $INSTALL_DIR/config.json \\
     -o $POOL \\
     -u $WALLET \\
-    --rig-id $(hostname) \\
+    --rig-id $RIG_ID \\
     --keepalive \\
     --tls \\
     --cpu-priority $PRIORITY \\
@@ -221,7 +275,8 @@ fi
 
 # 9. Reload and Start Systemd Service
 systemctl daemon-reload
-systemctl enable --now xmrig.service
+systemctl enable xmrig.service
+systemctl restart xmrig.service
 
 echo "============================================================"
 echo "[+] Deployment Complete! Systemd service 'xmrig' is active."
@@ -258,7 +313,8 @@ while IFS= read -r host || [[ -n "$host" ]]; do
   ssh -o StrictHostKeyChecking=no root@"$host" "bash -s" -- \
     --wallet "$WALLET" \
     --pool "$POOL" \
-    --hint "100" < deploy-linux.sh &
+    --hint "100" \
+    --non-interactive < deploy-linux.sh &
 done < servers.txt
 
 wait
@@ -321,7 +377,7 @@ sudo rm -rf /opt/xmrig /etc/sysctl.d/99-hugepages.conf /etc/security/limits.d/99
 ### 1. AMD Ryzen 3000 / 5000 / 7000 / 9000 (MSR Prefetcher Tuning)
 On AMD Ryzen processors, XMRig can automatically disable hardware prefetchers for a **~10–15% hashrate increase**.
 
-Because `deploy-linux.sh` configures `ExecStartPre=/sbin/modprobe msr allow_writes=on`, XMRig handles this automatically upon service launch.
+Because `deploy-linux.sh` configures `ExecStartPre=-/sbin/modprobe msr allow_writes=on`, XMRig handles this automatically upon service launch (and safely ignores the pre-step on cloud VMs where MSR access is unavailable).
 
 Verify MSR status in your log:
 ```bash
