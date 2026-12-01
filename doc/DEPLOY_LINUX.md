@@ -46,13 +46,13 @@ This setup runs as a native **`systemd` service**, tunes **100% Huge Pages**, en
 * **Memory Lock Permissions:** Automatically configures unlimited memory locking (`memlock unlimited`) in `/etc/security/limits.d/99-xmrig.conf` so the miner can allocate Huge Pages without root runtime dependency.
 * **Persistent Benchmark Calibration:** Auto-seeds `/opt/xmrig/config.json` (preserving any existing file across upgrades) and passes `-c /opt/xmrig/config.json` first, so `algo-perf` calibration is saved once and skipped on every future reboot while CLI flags remain authoritative.
 * **Dynamic Hostname Tagging:** Uses `--rig-id $(hostname)` so each server identifies itself under its unique hostname on the pool dashboard.
-* **Integrated HTTP API & Firewall:** Binds HTTP API to `0.0.0.0:18080` and automatically opens the port on **UFW** (Ubuntu/Debian) or **Firewalld** (RHEL/CentOS).
+* **Optional HTTP API & Firewall (Off by Default):** Disabled by default for security on cloud/public servers. Pass `--webui` (or answer `y` at the prompt) to bind `0.0.0.0:18080` and automatically open the port on **UFW** or **Firewalld**.
 
 ---
 
 ## 1-Line Fast Deployment
 
-To deploy interactively to any fresh Linux server (it will prompt you for the **Wallet Address**, **Rig Name**, and **CPU Hint** at runtime — press Enter to accept defaults):
+To deploy interactively to any fresh Linux server (it will prompt you for the **Wallet Address**, **Rig Name**, **CPU Hint**, and whether to enable the **Web UI** — press Enter to accept defaults):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-linux.sh | sudo bash
@@ -65,10 +65,11 @@ curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-lin
   --wallet "YOUR_WALLET_ADDRESS" \
   --pool "gulf.moneroocean.stream:20004" \
   --rig-id "my-server-01" \
-  --hint "100"
+  --hint "100" \
+  --no-webui
 ```
 
-*(Replace `YOUR_WALLET_ADDRESS` with your actual wallet address. Set `--hint 80` on shared cloud VMs to keep 1–2 cores free).*
+*(Replace `YOUR_WALLET_ADDRESS` with your actual wallet address. Set `--hint 80` on shared cloud VMs to keep 1–2 cores free, or pass `--webui` to enable the HTTP monitoring API on port `18080`).*
 
 ---
 
@@ -92,12 +93,15 @@ POOL="gulf.moneroocean.stream:20004"
 RIG_ID="$(hostname)"
 CPU_HINT="100"      # 100 for dedicated bare metal; 75-80 for shared cloud VMs
 PRIORITY="0"        # 0 = OS idle background priority
+ENABLE_WEBUI="0"    # 0 = disabled (default), 1 = enabled
+HTTP_PORT="18080"
 INSTALL_DIR="/opt/xmrig"
 XMRIG_VERSION="latest"
 
 WALLET_SET=0
 RIG_ID_SET=0
 CPU_HINT_SET=0
+WEBUI_SET=0
 NON_INTERACTIVE=0
 
 # --- Parse Command-Line Arguments ---
@@ -108,6 +112,9 @@ while [[ $# -gt 0 ]]; do
     --rig-id)             RIG_ID="$2"; RIG_ID_SET=1; shift 2 ;;
     --hint)               CPU_HINT="$2"; CPU_HINT_SET=1; shift 2 ;;
     --priority)           PRIORITY="$2"; shift 2 ;;
+    --webui|--enable-webui)    ENABLE_WEBUI=1; WEBUI_SET=1; shift 1 ;;
+    --no-webui|--disable-webui) ENABLE_WEBUI=0; WEBUI_SET=1; shift 1 ;;
+    --http-port)          HTTP_PORT="$2"; ENABLE_WEBUI=1; WEBUI_SET=1; shift 2 ;;
     --version)            XMRIG_VERSION="$2"; shift 2 ;;
     -y|--non-interactive) NON_INTERACTIVE=1; shift 1 ;;
     *) echo "Unknown option: $1"; exit 1 ;;
@@ -145,6 +152,14 @@ if [[ "$NON_INTERACTIVE" -eq 0 ]] && ( : < /dev/tty ) 2>/dev/null; then
       fi
     done
   fi
+
+  if [[ "$WEBUI_SET" -eq 0 ]]; then
+    read -r -p "Enable Web UI / HTTP API on port $HTTP_PORT? (y/N) [default: N]: " INPUT_WEBUI < /dev/tty
+    case "$INPUT_WEBUI" in
+      [yY]|[yY][eE][sS]) ENABLE_WEBUI=1 ;;
+      *) ENABLE_WEBUI=0 ;;
+    esac
+  fi
 fi
 
 if [[ -z "$WALLET" ]]; then
@@ -164,6 +179,11 @@ echo "============================================================"
 echo "[+] Target Rig ID  : $RIG_ID"
 echo "[+] Pool           : $POOL"
 echo "[+] CPU Hint       : ${CPU_HINT}%"
+if [[ "$ENABLE_WEBUI" -eq 1 ]]; then
+  echo "[+] Web UI / API   : Enabled (port $HTTP_PORT)"
+else
+  echo "[+] Web UI / API   : Disabled"
+fi
 echo "[+] Install Path   : $INSTALL_DIR"
 
 # 2. Install Dependencies based on Package Manager
@@ -258,10 +278,19 @@ rm -rf "$TMP_TAR" "$TMP_EXTRACT"
 # Seed config.json if missing or empty so XMRig persists algo-perf benchmarks across reboots
 if [[ ! -s "$INSTALL_DIR/config.json" ]]; then
     echo "{}" > "$INSTALL_DIR/config.json"
+elif [[ "$ENABLE_WEBUI" -eq 0 ]]; then
+    # Ensure previously saved http.enabled=true is disabled when Web UI is off
+    sed -i '/"http": {/,/}/ s/"enabled": true/"enabled": false/' "$INSTALL_DIR/config.json" 2>/dev/null || true
 fi
 
 # 7. Configure Systemd Service
 echo "[+] Registering Systemd service (xmrig.service)..."
+EXEC_CMD="$INSTALL_DIR/xmrig -c $INSTALL_DIR/config.json -o $POOL -u $WALLET --rig-id $RIG_ID --keepalive --tls --cpu-priority $PRIORITY --cpu-max-threads-hint $CPU_HINT --donate-level 0"
+if [[ "$ENABLE_WEBUI" -eq 1 ]]; then
+    EXEC_CMD="$EXEC_CMD --http-host 0.0.0.0 --http-port $HTTP_PORT"
+fi
+EXEC_CMD="$EXEC_CMD --log-file $INSTALL_DIR/xmrig.log"
+
 cat << EOF > /etc/systemd/system/xmrig.service
 [Unit]
 Description=XMRig Background Mining Daemon
@@ -271,19 +300,7 @@ After=network.target
 Type=simple
 WorkingDirectory=$INSTALL_DIR
 ExecStartPre=-/sbin/modprobe msr allow_writes=on
-ExecStart=$INSTALL_DIR/xmrig \\
-    -c $INSTALL_DIR/config.json \\
-    -o $POOL \\
-    -u $WALLET \\
-    --rig-id $RIG_ID \\
-    --keepalive \\
-    --tls \\
-    --cpu-priority $PRIORITY \\
-    --cpu-max-threads-hint $CPU_HINT \\
-    --donate-level 0 \\
-    --http-host 0.0.0.0 \\
-    --http-port 18080 \\
-    --log-file $INSTALL_DIR/xmrig.log
+ExecStart=$EXEC_CMD
 Restart=always
 RestartSec=10
 LimitMEMLOCK=infinity
@@ -293,13 +310,15 @@ CPUSchedulingPolicy=idle
 WantedBy=multi-user.target
 EOF
 
-# 8. Open Port 18080 in Firewall (UFW / Firewalld)
-echo "[+] Configuring firewall for HTTP API port 18080..."
-if command -v ufw &>/dev/null && ufw status | grep -q "Status: active"; then
-    ufw allow 18080/tcp comment "XMRig API" >/dev/null 2>&1 || true
-elif command -v firewall-cmd &>/dev/null && firewall-cmd --state &>/dev/null; then
-    firewall-cmd --permanent --add-port=18080/tcp >/dev/null 2>&1 || true
-    firewall-cmd --reload >/dev/null 2>&1 || true
+# 8. Open HTTP API Port in Firewall (only when Web UI is enabled)
+if [[ "$ENABLE_WEBUI" -eq 1 ]]; then
+    echo "[+] Configuring firewall for HTTP API port ${HTTP_PORT}..."
+    if command -v ufw &>/dev/null && ufw status | grep -q "Status: active"; then
+        ufw allow "${HTTP_PORT}/tcp" comment "XMRig API" >/dev/null 2>&1 || true
+    elif command -v firewall-cmd &>/dev/null && firewall-cmd --state &>/dev/null; then
+        firewall-cmd --permanent --add-port="${HTTP_PORT}/tcp" >/dev/null 2>&1 || true
+        firewall-cmd --reload >/dev/null 2>&1 || true
+    fi
 fi
 
 # 9. Reload and Start Systemd Service
@@ -311,7 +330,11 @@ SERVER_IP=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
 echo "============================================================"
 echo "[+] Deployment Complete! Systemd service 'xmrig' is active."
 echo "[+] View logs: journalctl -u xmrig -f"
-echo "[+] Web GUI  : http://${SERVER_IP:-<SERVER_IP>}:18080"
+if [[ "$ENABLE_WEBUI" -eq 1 ]]; then
+    echo "[+] Web GUI  : http://${SERVER_IP:-<SERVER_IP>}:${HTTP_PORT}"
+else
+    echo "[+] Web GUI  : Disabled (re-run with --webui to enable)"
+fi
 echo "============================================================"
 ```
 
