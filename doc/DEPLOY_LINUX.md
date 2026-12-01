@@ -93,7 +93,7 @@ RIG_ID="$(hostname)"
 CPU_HINT="100"      # 100 for dedicated bare metal; 75-80 for shared cloud VMs
 PRIORITY="0"        # 0 = OS idle background priority
 INSTALL_DIR="/opt/xmrig"
-XMRIG_VERSION="v6.27.0-mo1"
+XMRIG_VERSION="latest"
 
 WALLET_SET=0
 RIG_ID_SET=0
@@ -179,7 +179,7 @@ fi
 
 # 3. Configure Huge Pages (Permanent & Immediate)
 echo "[+] Configuring Huge Pages (1280 pages / 2.5 GB)..."
-sysctl -w vm.nr_hugepages=1280 >/dev/null
+sysctl -w vm.nr_hugepages=1280 >/dev/null 2>&1 || true
 cat << 'EOF' > /etc/sysctl.d/99-hugepages.conf
 vm.nr_hugepages=1280
 EOF
@@ -205,26 +205,55 @@ EOF
 # 6. Detect Architecture & Download Binary
 mkdir -p "$INSTALL_DIR"
 ARCH=$(uname -m)
-case "$ARCH" in
-  x86_64)  ARCH_SUFFIX="linux-static-x64" ;;
-  aarch64) ARCH_SUFFIX="linux-static-arm64" ;;
-  *) echo "[-] Unsupported architecture: $ARCH"; exit 1 ;;
-esac
+if [[ "$ARCH" != "x86_64" ]]; then
+    echo "[-] Unsupported architecture for prebuilt binary: $ARCH (only x86_64 is currently packaged)."
+    echo "[-] For ARM64 servers, use the multi-arch Docker image: asaddon/xmrig-mo:latest"
+    exit 1
+fi
 
-TARBALL="xmrig-${XMRIG_VERSION}-${ARCH_SUFFIX}.tar.gz"
-DOWNLOAD_URL="https://github.com/asaddon/xmrig/releases/download/${XMRIG_VERSION}/${TARBALL}"
+# Auto-detect latest release tag from GitHub if --version was not explicitly specified
+if [[ "$XMRIG_VERSION" == "latest" ]]; then
+    LATEST_TAG=$(curl -fsSL "https://api.github.com/repos/asaddon/xmrig/releases/latest" 2>/dev/null \
+        | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name":[[:space:]]*"([^"]+)".*/\1/' || true)
+    XMRIG_VERSION="${LATEST_TAG:-v6.27.1}"
+fi
 
-echo "[+] Downloading $TARBALL..."
-if ! curl -fsSL "$DOWNLOAD_URL" -o "/tmp/$TARBALL"; then
-    echo "[!] Official release URL failed, attempting fallback release build..."
-    DOWNLOAD_URL="https://github.com/MoneroOcean/xmrig/releases/download/${XMRIG_VERSION}/${TARBALL}"
-    curl -fsSL "$DOWNLOAD_URL" -o "/tmp/$TARBALL"
+TMP_TAR="/tmp/xmrig-${XMRIG_VERSION}.tar.gz"
+TMP_EXTRACT="/tmp/xmrig-extract-$$"
+rm -rf "$TMP_TAR" "$TMP_EXTRACT"
+
+DOWNLOADED=0
+for URL in \
+    "https://github.com/asaddon/xmrig/releases/download/${XMRIG_VERSION}/xmrig-${XMRIG_VERSION}-lin-compat.tar.gz" \
+    "https://github.com/asaddon/xmrig/releases/download/${XMRIG_VERSION}/xmrig-${XMRIG_VERSION}-lin.tar.gz" \
+    "https://raw.githubusercontent.com/MoneroOcean/xmrig_setup/master/xmrig.tar.gz"
+do
+    echo "[+] Downloading: $URL"
+    if curl -fsSL "$URL" -o "$TMP_TAR"; then
+        DOWNLOADED=1
+        break
+    fi
+    echo "[!] Download failed, trying next source..."
+done
+
+if [[ "$DOWNLOADED" -ne 1 ]]; then
+    echo "[-] ERROR: Failed to download XMRig release binary."
+    exit 1
+fi
+
+mkdir -p "$TMP_EXTRACT"
+tar -xzf "$TMP_TAR" -C "$TMP_EXTRACT"
+XMRIG_BIN=$(find "$TMP_EXTRACT" -type f -name "xmrig" | head -n 1)
+if [[ -z "$XMRIG_BIN" ]]; then
+    echo "[-] ERROR: 'xmrig' binary not found inside downloaded archive."
+    rm -rf "$TMP_TAR" "$TMP_EXTRACT"
+    exit 1
 fi
 
 systemctl stop xmrig.service >/dev/null 2>&1 || true
-tar -xzf "/tmp/$TARBALL" -C "$INSTALL_DIR" --strip-components=1 --exclude='config.json' --exclude='*/config.json'
-rm -f "/tmp/$TARBALL"
+cp -f "$XMRIG_BIN" "$INSTALL_DIR/xmrig"
 chmod +x "$INSTALL_DIR/xmrig"
+rm -rf "$TMP_TAR" "$TMP_EXTRACT"
 
 # Seed config.json if missing or empty so XMRig persists algo-perf benchmarks across reboots
 if [[ ! -s "$INSTALL_DIR/config.json" ]]; then
@@ -278,10 +307,11 @@ systemctl daemon-reload
 systemctl enable xmrig.service
 systemctl restart xmrig.service
 
+SERVER_IP=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
 echo "============================================================"
 echo "[+] Deployment Complete! Systemd service 'xmrig' is active."
 echo "[+] View logs: journalctl -u xmrig -f"
-echo "[+] Web GUI  : http://$(hostname -I | awk '{print $1}'):18080"
+echo "[+] Web GUI  : http://${SERVER_IP:-<SERVER_IP>}:18080"
 echo "============================================================"
 ```
 
