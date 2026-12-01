@@ -44,7 +44,7 @@ This setup runs as a native **`systemd` service**, auto-scales **Huge Pages** to
 ## Key Features
 
 * **Native Systemd Service & OOM Protection:** Automatically starts on system boot, runs at `CPUSchedulingPolicy=idle` and `OOMScoreAdjust=1000` so it always yields CPU and memory to host applications first.
-* **Available-RAM Huge Pages & RandomX Auto-Scaling:** Measures actual **available RAM** (`MemAvailable` + existing Huge Pages) rather than raw total RAM. On servers with ≥ 2.8 GB free RAM it enables full RandomX fast mode (`1168`–`1280` Huge Pages); on busy app servers or 1–2 GB VMs (< 2.8 GB free) it automatically switches to **`--randomx-mode=light`** (256 MB instead of 2.3 GB) and caps Huge Pages (`64`–`128`) to prevent OOM kills.
+* **Available-RAM Huge Pages & RandomX Auto-Scaling:** Measures actual **available RAM** (`MemAvailable` + existing Huge Pages) rather than raw total RAM. On servers with ≥ 3.4 GB free RAM it enables full RandomX fast mode (`1168`–`1280` Huge Pages, always keeping ≥ 1 GB free); on busy app servers or 1–3 GB VMs (< 3.4 GB free) it automatically switches to **`--randomx-mode=light`** (256 MB instead of 2.3 GB) and caps Huge Pages (`64`–`128`) to prevent OOM kills.
 * **MSR Hardware Tweaks:** Loads the `msr` kernel module with `allow_writes=on` and persists it across reboots in `/etc/modules-load.d/msr.conf` (adds ~10–15% hashrate on Ryzen and Intel, while safely skipping on VMs without MSR access).
 * **Memory Lock Permissions:** Automatically configures unlimited memory locking (`memlock unlimited`) in `/etc/security/limits.d/99-xmrig.conf`.
 * **Auto-Latest Release & Zero-Leftover Cleanup:** Queries GitHub's latest release API for the `lin-compat` glibc-2.12 compatible binary (with automatic fallbacks), preserves existing `config.json` on upgrades, and deletes all temporary archives/folders after installation.
@@ -90,7 +90,7 @@ curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-lin
 | `--rig-id <NAME>` | `$(hostname)` | Worker name shown on the pool dashboard (prompted if omitted). |
 | `--hint <1-100>` | `100` | `--cpu-max-threads-hint` percentage (`100` bare metal, `75-80` shared VMs). |
 | `--priority <0-5>` | `0` | Process CPU priority (`0` = idle background). |
-| `--randomx-mode <MODE>` | Auto-detected | Force `auto`, `fast`, or `light` (`light` is selected automatically when available RAM < 2.8 GB). |
+| `--randomx-mode <MODE>` | Auto-detected | Force `auto`, `fast`, or `light` (`light` is selected automatically when available RAM < 3.4 GB). |
 | `--webui` / `--enable-webui` | Disabled | Enable HTTP API (`0.0.0.0:18080`) and open the firewall port. |
 | `--no-webui` / `--disable-webui` | Disabled | Explicitly keep HTTP API disabled without prompting. |
 | `--http-port <PORT>` | `18080` | Custom HTTP API port (automatically enables Web UI). |
@@ -275,22 +275,27 @@ AVAIL_MEM_MB=$(awk '
   END { print int((avail + (hp_tot * hp_kb)) / 1024) }
 ' /proc/meminfo 2>/dev/null || echo 0)
 
-if (( AVAIL_MEM_MB >= 3800 )); then
-    HUGEPAGES=1280          # 2.5 GB — full RandomX fast dataset + scratchpads
+if (( AVAIL_MEM_MB >= 4200 )); then
+    HUGEPAGES=1280          # 2.5 GB — full RandomX fast dataset + scratchpads (leaves >= 1.6 GB free)
     AUTO_RX_MODE="auto"
-elif (( AVAIL_MEM_MB >= 2800 )); then
-    HUGEPAGES=1168          # ~2.3 GB — fits RandomX fast dataset on 3-4 GB free RAM
+elif (( AVAIL_MEM_MB >= 3400 )); then
+    HUGEPAGES=1168          # ~2.3 GB — fits RandomX fast dataset safely (leaves >= 1.0 GB free)
     AUTO_RX_MODE="auto"
 elif (( AVAIL_MEM_MB >= 1536 )); then
-    HUGEPAGES=128           # 256 MB — safe for low available RAM (prevents OOM)
+    HUGEPAGES=128           # 256 MB — safe for 2-4 GB busy app servers (prevents OOM)
     AUTO_RX_MODE="light"
 else
-    HUGEPAGES=64            # 128 MB — safe for 1 GB VMs or busy app servers
+    HUGEPAGES=64            # 128 MB — safe for 1 GB VMs (e.g. t3.micro)
     AUTO_RX_MODE="light"
 fi
 
 if [[ -z "$RANDOMX_MODE" ]]; then
     RANDOMX_MODE="$AUTO_RX_MODE"
+fi
+
+# Never lock 2.3 GB of Huge Pages if RandomX light mode is explicitly selected
+if [[ "$RANDOMX_MODE" == "light" ]] && (( HUGEPAGES > 128 )); then
+    HUGEPAGES=128
 fi
 
 echo "[+] Configuring Huge Pages (${HUGEPAGES} pages / $((HUGEPAGES * 2)) MB for ${AVAIL_MEM_MB} MB available RAM; RandomX mode: ${RANDOMX_MODE})..."

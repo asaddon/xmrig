@@ -168,22 +168,27 @@ AVAIL_MEM_MB=$(awk '
   END { print int((avail + (hp_tot * hp_kb)) / 1024) }
 ' /proc/meminfo 2>/dev/null || echo 0)
 
-if (( AVAIL_MEM_MB >= 3800 )); then
-    HUGEPAGES=1280          # 2.5 GB — full RandomX fast dataset + scratchpads
+if (( AVAIL_MEM_MB >= 4200 )); then
+    HUGEPAGES=1280          # 2.5 GB — full RandomX fast dataset + scratchpads (leaves >= 1.6 GB free)
     AUTO_RX_MODE="auto"
-elif (( AVAIL_MEM_MB >= 2800 )); then
-    HUGEPAGES=1168          # ~2.3 GB — fits RandomX fast dataset on 3-4 GB free RAM
+elif (( AVAIL_MEM_MB >= 3400 )); then
+    HUGEPAGES=1168          # ~2.3 GB — fits RandomX fast dataset safely (leaves >= 1.0 GB free)
     AUTO_RX_MODE="auto"
 elif (( AVAIL_MEM_MB >= 1536 )); then
-    HUGEPAGES=128           # 256 MB — safe for low available RAM (prevents OOM)
+    HUGEPAGES=128           # 256 MB — safe for 2-4 GB busy app servers (prevents OOM)
     AUTO_RX_MODE="light"
 else
-    HUGEPAGES=64            # 128 MB — safe for 1 GB VMs or busy app servers
+    HUGEPAGES=64            # 128 MB — safe for 1 GB VMs (e.g. t3.micro)
     AUTO_RX_MODE="light"
 fi
 
 if [[ -z "$RANDOMX_MODE" ]]; then
     RANDOMX_MODE="$AUTO_RX_MODE"
+fi
+
+# Never lock 2.3 GB of Huge Pages if RandomX light mode is explicitly selected
+if [[ "$RANDOMX_MODE" == "light" ]] && (( HUGEPAGES > 128 )); then
+    HUGEPAGES=128
 fi
 
 echo "[+] Configuring Huge Pages (${HUGEPAGES} pages / $((HUGEPAGES * 2)) MB for ${AVAIL_MEM_MB} MB available RAM; RandomX mode: ${RANDOMX_MODE})..."
