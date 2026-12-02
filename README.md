@@ -37,13 +37,40 @@ Run the offline CPU hash suite without pool, API, or miner network dependencies:
 
 The script builds the standalone hash-test binary and runs both the regular known-answer suite and the full RandomX mode checks.
 
+## Automated Deployment & Fleet Guides
+
+Ready-to-use deployment guides and automated 1-line installers with **persistent `algo-perf` calibration** (instant restarts), **available-RAM RandomX & Huge Pages auto-scaling**, **optional HTTP Web UI** (off by default), and **1-command uninstall**:
+
+| Target Platform | Guide | Highlights |
+| :--- | :--- | :--- |
+| **Docker / Portainer** | **[DOCKER.md](doc/DOCKER.md)** | Multi-arch (`amd64`/`arm64`) image, auto-seeded persistent `/xmrig/config.json`, `SCHED_IDLE` yielding |
+| **Linux Servers (Headless)** | **[DEPLOY_LINUX.md](doc/DEPLOY_LINUX.md)** | 1-line systemd installer, RAM-aware Huge Pages + `light`/`auto` mode, `OOMScoreAdjust=1000`, MSR tweaks, `--uninstall` |
+| **Windows (Standalone / Non-Domain)** | **[DEPLOY_WINDOWS.md](doc/DEPLOY_WINDOWS.md)** | 1-line PowerShell installer (`irm \| iex`), Defender-first exclusions, headless `SYSTEM` Scheduled Task, `-Uninstall` |
+| **Windows Active Directory Fleet** | **[DEPLOY_AD.md](doc/DEPLOY_AD.md)** | Zero-WinRM domain-wide automation via Netlogon + SMB + Task Scheduler |
+
+### Quick 1-Line Installers
+
+**Linux (Ubuntu / Debian / CentOS / RHEL / Amazon Linux / Arch):**
+```bash
+# Interactive install (prompts for Wallet, Rig Name, CPU Hint & Web UI)
+curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-linux.sh | sudo bash
+
+# Uninstall
+curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-linux.sh | sudo bash -s -- --uninstall
+```
+
+**Windows (Standalone / Non-Domain — PowerShell as Administrator):**
+```powershell
+# Interactive install (prompts for Wallet, Rig Name, CPU Hint & Web UI)
+irm https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-windows.ps1 | iex
+
+# Uninstall
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-windows.ps1))) -Uninstall
+```
+
 ## Docker (MoneroOcean Edition)
 
-This image is built specifically for **MoneroOcean**, with automatic multi-algorithm switching support. For detailed configuration, Portainer templates, and tuning guides, see **[DOCKER.md](doc/DOCKER.md)**.
-
-For automated, headless deployment across Windows Active Directory domain workstations, see **[DEPLOY_AD.md](doc/DEPLOY_AD.md)**.
-
-For automated, headless deployment across standalone Linux servers (Ubuntu/Debian/CentOS/RHEL), see **[DEPLOY_LINUX.md](doc/DEPLOY_LINUX.md)**.
+This image is built specifically for **MoneroOcean**, with automatic multi-algorithm switching and automatic `config.json` / `algo-perf` persistence when a volume is mounted at `/xmrig`. For Portainer stacks, Compose templates, and performance tuning, see **[DOCKER.md](doc/DOCKER.md)**.
 
 - **Docker Hub:**
   - **[asaddon/xmrig-mo (Primary)](https://hub.docker.com/r/asaddon/xmrig-mo)**
@@ -52,15 +79,17 @@ For automated, headless deployment across standalone Linux servers (Ubuntu/Debia
 Pull and run directly from Docker Hub:
 
 ```bash
-# Run with custom wallet and MoneroOcean pool
-docker run -d --name xmrig-mo \
+# Run with persistent benchmark storage, custom wallet, and MoneroOcean pool
+docker run -d --name xmrig-mo --restart unless-stopped \
+  -v xmrig_data:/xmrig \
   -e POOL_URL="gulf.moneroocean.stream:20004" \
   -e WALLET_ADDRESS="YOUR_WALLET_ADDRESS" \
+  -e EXTRA_ARGS="--tls --cpu-priority 0 --cpu-max-threads-hint 100" \
   asaddon/xmrig-mo
 
 # Or build locally
 docker build -t xmrig-mo .
-docker run -d --name xmrig-mo xmrig-mo
+docker run -d --name xmrig-mo -v xmrig_data:/xmrig xmrig-mo
 ```
 
 ## Donations
