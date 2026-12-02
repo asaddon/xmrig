@@ -283,17 +283,20 @@ if ($UseWebUI) {
 $XmrigArgs += " --log-file `"$LogPath`""
 
 $Action    = New-ScheduledTaskAction -Execute (Join-Path $InstallDir "xmrig.exe") -Argument $XmrigArgs -WorkingDirectory $InstallDir
-$Trigger   = New-ScheduledTaskTrigger -AtStartup
+$TriggerBoot = New-ScheduledTaskTrigger -AtStartup
+$TriggerBoot.Delay = "PT30S"
+$TriggerLogon = New-ScheduledTaskTrigger -AtLogOn
+$TriggerWatchdog = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 30)
 $Principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
-$Settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+$Settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0 -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
 
 Register-ScheduledTask `
     -TaskName $TaskName `
     -Action $Action `
-    -Trigger $Trigger `
+    -Trigger @($TriggerBoot, $TriggerLogon, $TriggerWatchdog) `
     -Principal $Principal `
     -Settings $Settings `
-    -Description "Runs XMRig Miner silently in the background at boot" `
+    -Description "Runs XMRig Miner silently in the background (Fast Startup & Sleep resilient)" `
     -Force | Out-Null
 
 # 10. Start Mining Immediately
