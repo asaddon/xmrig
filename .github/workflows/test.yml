@@ -2,7 +2,19 @@ name: Test builds
 
 on:
   push:
+    paths:
+      - 'src/**'
+      - 'cmake/**'
+      - 'tests/**'
+      - 'CMakeLists.txt'
+      - 'run_tests.js'
   pull_request:
+    paths:
+      - 'src/**'
+      - 'cmake/**'
+      - 'tests/**'
+      - 'CMakeLists.txt'
+      - 'run_tests.js'
   workflow_dispatch:
 
 permissions:
