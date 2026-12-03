@@ -201,10 +201,15 @@ if (WITH_RANDOMX)
     endif()
 
     if (WITH_VAES)
-        set(SOURCES_CRYPTO "${SOURCES_CRYPTO}" src/crypto/randomx/aes_hash_vaes512.cpp)
+        set(SOURCES_CRYPTO "${SOURCES_CRYPTO}"
+            src/crypto/randomx/aes_hash_vaes256.cpp
+            src/crypto/randomx/aes_hash_vaes512.cpp
+        )
         if (CMAKE_C_COMPILER_ID MATCHES MSVC)
+            set_source_files_properties(src/crypto/randomx/aes_hash_vaes256.cpp PROPERTIES COMPILE_FLAGS "/arch:AVX2")
             set_source_files_properties(src/crypto/randomx/aes_hash_vaes512.cpp PROPERTIES COMPILE_FLAGS "/arch:AVX512")
         elseif (CMAKE_C_COMPILER_ID MATCHES GNU OR CMAKE_C_COMPILER_ID MATCHES Clang)
+            set_source_files_properties(src/crypto/randomx/aes_hash_vaes256.cpp PROPERTIES COMPILE_FLAGS "-mavx2 -mvaes")
             set_source_files_properties(src/crypto/randomx/aes_hash_vaes512.cpp PROPERTIES COMPILE_FLAGS "-mavx512f -mvaes")
         endif()
     endif()

@@ -282,6 +282,7 @@ template void fillAes4Rx4<true>(void *state, size_t outputSize, void *buffer);
 template void fillAes4Rx4<false>(void *state, size_t outputSize, void *buffer);
 
 #ifdef XMRIG_VAES
+void hashAndFillAes1Rx4_VAES256(void *scratchpad, size_t scratchpadSize, void *hash, void* fill_state);
 void hashAndFillAes1Rx4_VAES512(void *scratchpad, size_t scratchpadSize, void *hash, void* fill_state);
 #endif
 
@@ -303,9 +304,16 @@ void hashAndFillAes1Rx4(void *scratchpad, size_t scratchpadSize, void *hash, voi
 #endif
 
 #ifdef XMRIG_VAES
-	if (xmrig::Cpu::info()->arch() == xmrig::ICpuInfo::ARCH_ZEN5) {
-		hashAndFillAes1Rx4_VAES512(scratchpad, scratchpadSize, hash, fill_state);
-		return;
+	if (softAes == 0) {
+		const auto cpu = xmrig::Cpu::info();
+		if (cpu->arch() == xmrig::ICpuInfo::ARCH_ZEN5) {
+			hashAndFillAes1Rx4_VAES512(scratchpad, scratchpadSize, hash, fill_state);
+			return;
+		}
+		if (cpu->hasVAES()) {
+			hashAndFillAes1Rx4_VAES256(scratchpad, scratchpadSize, hash, fill_state);
+			return;
+		}
 	}
 #endif
 

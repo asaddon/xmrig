@@ -146,6 +146,22 @@ else()
             ${XMRIG_ROOT}/src/crypto/randomx/jit_compiler_x86_static.S
             ${XMRIG_ROOT}/src/crypto/randomx/jit_compiler_x86.cpp
         )
+        if (VAES_SUPPORTED)
+            add_definitions(-DXMRIG_VAES)
+            list(APPEND HASH_TEST_SOURCES
+                ${XMRIG_ROOT}/src/crypto/cn/CryptoNight_x86_vaes.cpp
+                ${XMRIG_ROOT}/src/crypto/randomx/aes_hash_vaes256.cpp
+                ${XMRIG_ROOT}/src/crypto/randomx/aes_hash_vaes512.cpp
+            )
+            if (CMAKE_C_COMPILER_ID MATCHES MSVC)
+                set_source_files_properties(${XMRIG_ROOT}/src/crypto/randomx/aes_hash_vaes256.cpp PROPERTIES COMPILE_FLAGS "/arch:AVX2")
+                set_source_files_properties(${XMRIG_ROOT}/src/crypto/randomx/aes_hash_vaes512.cpp PROPERTIES COMPILE_FLAGS "/arch:AVX512")
+            elseif (CMAKE_C_COMPILER_ID MATCHES GNU OR CMAKE_C_COMPILER_ID MATCHES Clang)
+                set_source_files_properties(${XMRIG_ROOT}/src/crypto/cn/CryptoNight_x86_vaes.cpp PROPERTIES COMPILE_FLAGS "-Ofast -fno-tree-vectorize -mavx2 -mvaes")
+                set_source_files_properties(${XMRIG_ROOT}/src/crypto/randomx/aes_hash_vaes256.cpp PROPERTIES COMPILE_FLAGS "-mavx2 -mvaes")
+                set_source_files_properties(${XMRIG_ROOT}/src/crypto/randomx/aes_hash_vaes512.cpp PROPERTIES COMPILE_FLAGS "-mavx512f -mvaes")
+            endif()
+        endif()
         set_property(SOURCE ${HASH_TEST_CN_ASM_SOURCES} PROPERTY LANGUAGE C)
         set_property(SOURCE ${XMRIG_ROOT}/src/crypto/randomx/jit_compiler_x86_static.S PROPERTY LANGUAGE C)
     else()
