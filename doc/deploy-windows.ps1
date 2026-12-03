@@ -16,6 +16,7 @@ param(
     [int]$CpuHint          = 75,
     [int]$Priority         = 0,
     [string]$RandomXMode   = "",
+    [switch]$NoYield,
     [switch]$EnableWebUI,
     [switch]$DisableWebUI,
     [int]$HttpPort         = 18080,
@@ -245,10 +246,11 @@ finally {
     }
 }
 
-# 7. Seed Persistent config.json (preserves existing algo-perf benchmarks across upgrades)
+# 7. Seed Persistent config.json (preserves existing algo-perf benchmarks across upgrades
+# and enables persistent huge-page scratchpad pooling across MoneroOcean algo switches)
 $ConfigPath = Join-Path $InstallDir "config.json"
 if (-not (Test-Path $ConfigPath) -or ((Get-Item $ConfigPath).Length -eq 0)) {
-    Set-Content -Path $ConfigPath -Value "{}" -Encoding ASCII -Force
+    Set-Content -Path $ConfigPath -Value '{"cpu":{"memory-pool":true}}' -Encoding ASCII -Force
 } elseif (-not $UseWebUI) {
     # Ensure previously saved http.enabled=true is disabled when Web UI is off
     try {
@@ -276,7 +278,10 @@ if ($UseWebUI) {
 Write-Host "[+] Registering boot-persistent Scheduled Task '$TaskName'..." -ForegroundColor Yellow
 
 $LogPath = Join-Path $InstallDir "xmrig.log"
-$XmrigArgs = "-c `"$ConfigPath`" -o $Pool -u $Wallet --rig-id `"$RigId`" --keepalive --tls --cpu-priority $Priority --cpu-max-threads-hint $CpuHint --randomx-mode=$RandomXMode --pause-on-battery --donate-level 0"
+$XmrigArgs = "-c `"$ConfigPath`" -o $Pool -u $Wallet --rig-id `"$RigId`" --keepalive --tls --cpu-priority $Priority --cpu-max-threads-hint $CpuHint --randomx-mode=$RandomXMode --huge-pages-jit --pause-on-battery --donate-level 0"
+if ($NoYield) {
+    $XmrigArgs += " --cpu-no-yield"
+}
 if ($UseWebUI) {
     $XmrigArgs += " --http-host 0.0.0.0 --http-port $HttpPort"
 }
@@ -310,6 +315,7 @@ if (-not $LocalIP) { $LocalIP = "localhost" }
 Write-Host "============================================================" -ForegroundColor Green
 Write-Host "[+] Deployment Complete! Scheduled Task '$TaskName' is running." -ForegroundColor Green
 Write-Host "[+] View logs: Get-Content `"$LogPath`" -Tail 30 -Wait" -ForegroundColor Green
+Write-Host "[+] Note     : If xmrig.log shows 'huge pages 0%' on a brand-new install, reboot once to activate SeLockMemoryPrivilege." -ForegroundColor DarkGray
 if ($UseWebUI) {
     Write-Host "[+] Web GUI  : http://${LocalIP}:${HttpPort}" -ForegroundColor Green
 } else {

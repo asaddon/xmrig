@@ -53,11 +53,19 @@ services:
       - "18080:18080"
 
     # ==========================================================
-    # 4. Optional: Huge Pages & Maximum Hashrate Performance
+    # 4. Optional: Huge Pages, MSR Mod & Maximum Hashrate Performance
     # ==========================================================
-    # Uncomment these if you enable 2MB/1GB Huge Pages on your host machine
+    # Uncomment these on bare-metal Linux hosts after enabling Huge Pages
+    # (vm.nr_hugepages) and loading the MSR module (modprobe msr allow_writes=on):
     # cap_add:
     #   - SYS_RAWIO
     #   - SYS_ADMIN
+    #   - SYS_NICE
+    # ulimits:
+    #   memlock:
+    #     soft: -1
+    #     hard: -1
     # volumes:
     #   - /dev/hugepages:/dev/hugepages
+    #   - /dev/cpu:/dev/cpu
+    #   - /opt/xmrig-data:/xmrig

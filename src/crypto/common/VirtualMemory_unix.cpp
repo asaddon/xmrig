@@ -22,10 +22,13 @@
 #include "crypto/common/portable/mm_malloc.h"
 
 
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <mutex>
 #include <sys/mman.h>
+#include <unordered_map>
 
 
 #ifdef XMRIG_OS_APPLE
@@ -90,6 +93,29 @@ static inline int hugePagesFlag(size_t size)
 #endif
 
 
+#if !defined(XMRIG_OS_APPLE) && !defined(XMRIG_OS_FREEBSD) && !defined(XMRIG_OS_HAIKU)
+namespace xmrig {
+
+static std::mutex s_hugeExecMutex;
+static std::unordered_map<void *, size_t> s_hugeExecSizes;
+static std::atomic<size_t> s_hugeExecCount{ 0 };
+
+static size_t hugeExecMappedSize(void *p, size_t size)
+{
+    if (s_hugeExecCount.load(std::memory_order_relaxed) == 0) {
+        return size;
+    }
+
+    std::lock_guard<std::mutex> lock(s_hugeExecMutex);
+    const auto it = s_hugeExecSizes.find(p);
+
+    return it != s_hugeExecSizes.end() ? it->second : size;
+}
+
+} // namespace xmrig
+#endif
+
+
 bool xmrig::VirtualMemory::isHugepagesAvailable()
 {
 #   ifdef XMRIG_OS_LINUX
@@ -117,6 +143,8 @@ bool xmrig::VirtualMemory::protectRW(void *p, size_t size)
 #   if defined(XMRIG_OS_APPLE) && defined(XMRIG_ARM)
     pthread_jit_write_protect_np(false);
     return true;
+#   elif !defined(XMRIG_OS_APPLE) && !defined(XMRIG_OS_FREEBSD) && !defined(XMRIG_OS_HAIKU)
+    return mprotect(p, hugeExecMappedSize(p, size), PROT_READ | PROT_WRITE) == 0;
 #   else
     return mprotect(p, size, PROT_READ | PROT_WRITE) == 0;
 #   endif
@@ -125,7 +153,11 @@ bool xmrig::VirtualMemory::protectRW(void *p, size_t size)
 
 bool xmrig::VirtualMemory::protectRWX(void *p, size_t size)
 {
+#   if !defined(XMRIG_OS_APPLE) && !defined(XMRIG_OS_FREEBSD) && !defined(XMRIG_OS_HAIKU)
+    return mprotect(p, hugeExecMappedSize(p, size), PROT_READ | PROT_WRITE | PROT_EXEC) == 0;
+#   else
     return mprotect(p, size, PROT_READ | PROT_WRITE | PROT_EXEC) == 0;
+#   endif
 }
 
 
@@ -135,6 +167,8 @@ bool xmrig::VirtualMemory::protectRX(void *p, size_t size, bool flushICache)
 
 #   if defined(XMRIG_OS_APPLE) && defined(XMRIG_ARM)
     pthread_jit_write_protect_np(true);
+#   elif !defined(XMRIG_OS_APPLE) && !defined(XMRIG_OS_FREEBSD) && !defined(XMRIG_OS_HAIKU)
+    result = (mprotect(p, hugeExecMappedSize(p, size), PROT_READ | PROT_EXEC) == 0);
 #   else
     result = (mprotect(p, size, PROT_READ | PROT_EXEC) == 0);
 #   endif
@@ -163,7 +197,7 @@ void *xmrig::VirtualMemory::allocateExecutableMemory(size_t size, bool hugePages
         mem = mmap(0, size, PROT_READ | PROT_WRITE | SECURE_PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_ALIGNED_SUPER | MAP_PREFAULT_READ, -1, 0);
     }
 
-    if (!mem) {
+    if (!mem || mem == MAP_FAILED) {
         mem = mmap(0, size, PROT_READ | PROT_WRITE | SECURE_PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     }
 #   elif defined(XMRIG_OS_HAIKU)
@@ -173,10 +207,16 @@ void *xmrig::VirtualMemory::allocateExecutableMemory(size_t size, bool hugePages
     void *mem = nullptr;
 
     if (hugePages) {
-        mem = mmap(0, align(size), PROT_READ | PROT_WRITE | SECURE_PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE | hugePagesFlag(hugePageSize()), -1, 0);
+        const size_t alignedSize = align(size);
+        mem = mmap(0, alignedSize, PROT_READ | PROT_WRITE | SECURE_PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_POPULATE | hugePagesFlag(hugePageSize()), -1, 0);
+        if (mem && mem != MAP_FAILED) {
+            std::lock_guard<std::mutex> lock(s_hugeExecMutex);
+            s_hugeExecSizes[mem] = alignedSize;
+            s_hugeExecCount.store(s_hugeExecSizes.size(), std::memory_order_relaxed);
+        }
     }
 
-    if (!mem) {
+    if (!mem || mem == MAP_FAILED) {
         mem = mmap(0, size, PROT_READ | PROT_WRITE | SECURE_PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     }
 
@@ -228,6 +268,18 @@ void xmrig::VirtualMemory::flushInstructionCache(void *p, size_t size)
 
 void xmrig::VirtualMemory::freeLargePagesMemory(void *p, size_t size)
 {
+#   if !defined(XMRIG_OS_APPLE) && !defined(XMRIG_OS_FREEBSD) && !defined(XMRIG_OS_HAIKU)
+    if (s_hugeExecCount.load(std::memory_order_relaxed) > 0) {
+        std::lock_guard<std::mutex> lock(s_hugeExecMutex);
+        const auto it = s_hugeExecSizes.find(p);
+        if (it != s_hugeExecSizes.end()) {
+            size = it->second;
+            s_hugeExecSizes.erase(it);
+            s_hugeExecCount.store(s_hugeExecSizes.size(), std::memory_order_relaxed);
+        }
+    }
+#   endif
+
     munmap(p, size);
 }
 

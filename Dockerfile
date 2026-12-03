@@ -21,6 +21,8 @@ RUN cmake -Bbuild \
     -DCMAKE_BUILD_TYPE=Release \
     -DWITH_HWLOC=ON \
     -DWITH_TLS=ON \
+    -DWITH_OPENCL=OFF \
+    -DWITH_CUDA=OFF \
     -DDONATE_LEVEL=${DONATE_LEVEL} \
     && cmake --build build -- -j$(nproc)
 
@@ -45,6 +47,7 @@ RUN chmod +x /docker-entrypoint.sh
 
 # Environment variables for configuration
 ENV POOL_URL="gulf.moneroocean.stream:20004" \
+    POOL_TLS="" \
     WALLET_ADDRESS="4Arsu3rcec1Tnu3gFaNTY19FgzkAVyvasKHHi8myw2LaVGckXXpEe5h52s2JHGyMJXHUtB4Vkrw7PC2YabnmhbYwUtCc5e9" \
     POOL_PASS="x" \
     RIG_ID="" \

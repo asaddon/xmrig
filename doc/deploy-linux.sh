@@ -15,7 +15,11 @@ CPU_HINT="100"      # 100 for dedicated bare metal; 75-80 for shared cloud VMs
 PRIORITY="0"        # 0 = OS idle background priority
 ENABLE_WEBUI="0"    # 0 = disabled (default), 1 = enabled
 HTTP_PORT="18080"
-RANDOMX_MODE=""     # empty = auto-select based on available RAM (auto vs light)
+RANDOMX_MODE=""          # empty = auto-select based on available RAM (auto vs light)
+ENABLE_1GB_PAGES="auto"  # auto = enable on pdpe1gb CPUs with >= 6 GB/NUMA node free
+ENABLE_HUGEPAGES_JIT="auto" # auto = enable when huge pages are available in fast/auto mode
+CPU_YIELD="auto"         # auto = --cpu-no-yield at 100% hint (systemd idle already yields)
+CACHE_QOS="auto"         # auto = enable when CPU_HINT < 100 on Intel cat_l3 CPUs
 INSTALL_DIR="/opt/xmrig"
 XMRIG_VERSION="latest"
 
@@ -35,6 +39,14 @@ while [[ $# -gt 0 ]]; do
     --hint)               CPU_HINT="$2"; CPU_HINT_SET=1; shift 2 ;;
     --priority)           PRIORITY="$2"; shift 2 ;;
     --randomx-mode)       RANDOMX_MODE="$2"; shift 2 ;;
+    --1gb-pages)          ENABLE_1GB_PAGES=1; shift 1 ;;
+    --no-1gb-pages)       ENABLE_1GB_PAGES=0; shift 1 ;;
+    --huge-pages-jit)     ENABLE_HUGEPAGES_JIT=1; shift 1 ;;
+    --no-huge-pages-jit)  ENABLE_HUGEPAGES_JIT=0; shift 1 ;;
+    --no-yield)           CPU_YIELD=0; shift 1 ;;
+    --yield)              CPU_YIELD=1; shift 1 ;;
+    --cache-qos)          CACHE_QOS=1; shift 1 ;;
+    --no-cache-qos)       CACHE_QOS=0; shift 1 ;;
     --webui|--enable-webui)    ENABLE_WEBUI=1; WEBUI_SET=1; shift 1 ;;
     --no-webui|--disable-webui) ENABLE_WEBUI=0; WEBUI_SET=1; shift 1 ;;
     --http-port)          HTTP_PORT="$2"; ENABLE_WEBUI=1; WEBUI_SET=1; shift 2 ;;
@@ -72,6 +84,11 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     [[ ! -s /etc/modprobe.d/msr.conf ]] && rm -f /etc/modprobe.d/msr.conf
   fi
   sysctl -w vm.nr_hugepages=0 >/dev/null 2>&1 || true
+  for f in /sys/devices/system/node/node*/hugepages/hugepages-1048576kB/nr_hugepages /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages; do
+    if [[ -w "$f" ]]; then
+      echo 0 > "$f" 2>/dev/null || true
+    fi
+  done
 
   echo "[+] Closing firewall port ${HTTP_PORT} (if open)..."
   if command -v ufw &>/dev/null && ufw status | grep -q "Status: active"; then
@@ -151,15 +168,26 @@ echo "[+] Installing system prerequisites..."
 if command -v apt-get &>/dev/null; then
     apt-get update -qq
     apt-get install -y -qq curl tar gzip msr-tools >/dev/null 2>&1 || apt-get install -y -qq curl tar gzip >/dev/null 2>&1
+    # Runtime libs for modern GCC/hwloc-2 release build (optional; falls back to lin-compat if unavailable)
+    apt-get install -y -qq libhwloc15 libuv1t64 >/dev/null 2>&1 || apt-get install -y -qq libhwloc15 libuv1 >/dev/null 2>&1 || true
 elif command -v dnf &>/dev/null; then
     dnf install -y -q curl tar gzip msr-tools >/dev/null 2>&1 || dnf install -y -q curl tar gzip >/dev/null 2>&1
 elif command -v yum &>/dev/null; then
     yum install -y -q curl tar gzip msr-tools >/dev/null 2>&1 || yum install -y -q curl tar gzip >/dev/null 2>&1
 fi
 
-# 3. Configure Huge Pages & RandomX Mode (Auto-scaled by Available RAM)
+# 3. Configure Huge Pages & RandomX Mode (Auto-scaled by Available RAM & NUMA Nodes)
 # Stop any running xmrig first so its memory is counted as available on re-runs
 systemctl stop xmrig.service >/dev/null 2>&1 || true
+
+NUMA_NODES=$(find /sys/devices/system/node -maxdepth 1 -type d -name 'node[0-9]*' 2>/dev/null | wc -l | tr -d ' ')
+if ! [[ "$NUMA_NODES" =~ ^[0-9]+$ ]] || (( NUMA_NODES < 1 )); then
+    NUMA_NODES=1
+fi
+CPU_THREADS=$(nproc 2>/dev/null || echo 1)
+if ! [[ "$CPU_THREADS" =~ ^[0-9]+$ ]] || (( CPU_THREADS < 1 )); then
+    CPU_THREADS=1
+fi
 
 AVAIL_MEM_MB=$(awk '
   /^MemAvailable:/    { avail=$2 }
@@ -167,9 +195,25 @@ AVAIL_MEM_MB=$(awk '
   /^Hugepagesize:/    { hp_kb=$2 }
   END { print int((avail + (hp_tot * hp_kb)) / 1024) }
 ' /proc/meminfo 2>/dev/null || echo 0)
+HP_1GB_COUNT=$(cat /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages 2>/dev/null || echo 0)
+if [[ "$HP_1GB_COUNT" =~ ^[0-9]+$ ]] && (( HP_1GB_COUNT > 0 )); then
+    AVAIL_MEM_MB=$(( AVAIL_MEM_MB + (HP_1GB_COUNT * 1024) ))
+fi
 
-if (( AVAIL_MEM_MB >= 4200 )); then
-    HUGEPAGES=1280          # 2.5 GB — full RandomX fast dataset + scratchpads (leaves >= 1.6 GB free)
+if (( NUMA_NODES > 1 && AVAIL_MEM_MB >= NUMA_NODES * 3400 )); then
+    # Scale for multi-socket / multi-NUMA servers (one dataset per NUMA node + scratchpads + JIT)
+    HUGEPAGES=$(( NUMA_NODES * 1168 + CPU_THREADS + 64 ))
+    MAX_SAFE_HP=$(( (AVAIL_MEM_MB - 1536) / 2 ))
+    if (( HUGEPAGES > MAX_SAFE_HP )); then
+        HUGEPAGES=$MAX_SAFE_HP
+    fi
+    AUTO_RX_MODE="auto"
+elif (( AVAIL_MEM_MB >= 4200 )); then
+    HUGEPAGES=$(( 1280 + CPU_THREADS ))
+    MAX_SAFE_HP=$(( (AVAIL_MEM_MB - 1536) / 2 ))
+    if (( HUGEPAGES > MAX_SAFE_HP )); then
+        HUGEPAGES=1280
+    fi
     AUTO_RX_MODE="auto"
 elif (( AVAIL_MEM_MB >= 3400 )); then
     HUGEPAGES=1168          # ~2.3 GB — fits RandomX fast dataset safely (leaves >= 1.0 GB free)
@@ -186,16 +230,54 @@ if [[ -z "$RANDOMX_MODE" ]]; then
     RANDOMX_MODE="$AUTO_RX_MODE"
 fi
 
-# Never lock 2.3 GB of Huge Pages if RandomX light mode is explicitly selected
+# Never lock 2.3+ GB of Huge Pages if RandomX light mode is explicitly selected
 if [[ "$RANDOMX_MODE" == "light" ]] && (( HUGEPAGES > 128 )); then
     HUGEPAGES=128
 fi
 
-echo "[+] Configuring Huge Pages (${HUGEPAGES} pages / $((HUGEPAGES * 2)) MB for ${AVAIL_MEM_MB} MB available RAM; RandomX mode: ${RANDOMX_MODE})..."
+echo "[+] Configuring Huge Pages (${HUGEPAGES} pages / $((HUGEPAGES * 2)) MB across ${NUMA_NODES} NUMA node(s) for ${AVAIL_MEM_MB} MB available RAM; RandomX mode: ${RANDOMX_MODE})..."
 sysctl -w "vm.nr_hugepages=${HUGEPAGES}" >/dev/null 2>&1 || true
 cat << EOF > /etc/sysctl.d/99-hugepages.conf
 vm.nr_hugepages=${HUGEPAGES}
 EOF
+
+# Resolve auto-tuned RandomX / CPU runtime flags
+ACTUAL_HP=$(awk '/^HugePages_Total:/ { print $2 }' /proc/meminfo 2>/dev/null || echo 0)
+if ! [[ "$ACTUAL_HP" =~ ^[0-9]+$ ]]; then
+    ACTUAL_HP=0
+fi
+
+if [[ "$ENABLE_1GB_PAGES" == "auto" ]]; then
+    if [[ "$RANDOMX_MODE" != "light" ]] && grep -qw "pdpe1gb" /proc/cpuinfo 2>/dev/null && (( AVAIL_MEM_MB >= NUMA_NODES * 6144 )); then
+        ENABLE_1GB_PAGES=1
+    else
+        ENABLE_1GB_PAGES=0
+    fi
+fi
+
+if [[ "$ENABLE_HUGEPAGES_JIT" == "auto" ]]; then
+    if [[ "$RANDOMX_MODE" != "light" ]] && (( ACTUAL_HP >= 64 )); then
+        ENABLE_HUGEPAGES_JIT=1
+    else
+        ENABLE_HUGEPAGES_JIT=0
+    fi
+fi
+
+if [[ "$CPU_YIELD" == "auto" ]]; then
+    if (( CPU_HINT == 100 )); then
+        CPU_YIELD=0
+    else
+        CPU_YIELD=1
+    fi
+fi
+
+if [[ "$CACHE_QOS" == "auto" ]]; then
+    if (( CPU_HINT < 100 )) && grep -q "GenuineIntel" /proc/cpuinfo 2>/dev/null && grep -qw "cat_l3" /proc/cpuinfo 2>/dev/null; then
+        CACHE_QOS=1
+    else
+        CACHE_QOS=0
+    fi
+fi
 
 # 4. Configure MSR Kernel Module (Permanent & Immediate)
 echo "[+] Configuring MSR driver with allow_writes=on..."
@@ -235,30 +317,45 @@ TMP_TAR="/tmp/xmrig-${XMRIG_VERSION}.tar.gz"
 TMP_EXTRACT="/tmp/xmrig-extract-$$"
 rm -rf "$TMP_TAR" "$TMP_EXTRACT"
 
+# Prefer modern GCC 13 + hwloc 2.x build ('lin'); automatically fall back to glibc-2.12
+# static-deps build ('lin-compat') if the host has older glibc or missing shared libs
 DOWNLOADED=0
+XMRIG_BIN=""
 for URL in \
-    "https://github.com/asaddon/xmrig/releases/download/${XMRIG_VERSION}/xmrig-${XMRIG_VERSION}-lin-compat.tar.gz" \
     "https://github.com/asaddon/xmrig/releases/download/${XMRIG_VERSION}/xmrig-${XMRIG_VERSION}-lin.tar.gz" \
+    "https://github.com/asaddon/xmrig/releases/download/${XMRIG_VERSION}/xmrig-${XMRIG_VERSION}-lin-compat.tar.gz" \
     "https://raw.githubusercontent.com/MoneroOcean/xmrig_setup/master/xmrig.tar.gz"
 do
     echo "[+] Downloading: $URL"
-    if curl -fsSL "$URL" -o "$TMP_TAR"; then
+    rm -rf "$TMP_TAR" "$TMP_EXTRACT"
+    if ! curl -fsSL "$URL" -o "$TMP_TAR"; then
+        echo "[!] Download failed, trying next source..."
+        continue
+    fi
+
+    mkdir -p "$TMP_EXTRACT"
+    if ! tar -xzf "$TMP_TAR" -C "$TMP_EXTRACT" 2>/dev/null; then
+        echo "[!] Failed to extract archive, trying next source..."
+        continue
+    fi
+
+    CANDIDATE_BIN=$(find "$TMP_EXTRACT" -type f -name "xmrig" | head -n 1)
+    if [[ -z "$CANDIDATE_BIN" ]]; then
+        echo "[!] 'xmrig' binary not found in archive, trying next source..."
+        continue
+    fi
+
+    chmod +x "$CANDIDATE_BIN"
+    if "$CANDIDATE_BIN" --version >/dev/null 2>&1; then
+        XMRIG_BIN="$CANDIDATE_BIN"
         DOWNLOADED=1
         break
     fi
-    echo "[!] Download failed, trying next source..."
+    echo "[!] Binary incompatible with host libraries, falling back to next source..."
 done
 
-if [[ "$DOWNLOADED" -ne 1 ]]; then
-    echo "[-] ERROR: Failed to download XMRig release binary."
-    exit 1
-fi
-
-mkdir -p "$TMP_EXTRACT"
-tar -xzf "$TMP_TAR" -C "$TMP_EXTRACT"
-XMRIG_BIN=$(find "$TMP_EXTRACT" -type f -name "xmrig" | head -n 1)
-if [[ -z "$XMRIG_BIN" ]]; then
-    echo "[-] ERROR: 'xmrig' binary not found inside downloaded archive."
+if [[ "$DOWNLOADED" -ne 1 || -z "$XMRIG_BIN" ]]; then
+    echo "[-] ERROR: Failed to download a compatible XMRig release binary."
     rm -rf "$TMP_TAR" "$TMP_EXTRACT"
     exit 1
 fi
@@ -269,8 +366,9 @@ chmod +x "$INSTALL_DIR/xmrig"
 rm -rf "$TMP_TAR" "$TMP_EXTRACT"
 
 # Seed config.json if missing or empty so XMRig persists algo-perf benchmarks across reboots
+# and enables persistent huge-page scratchpad pooling across MoneroOcean algo switches
 if [[ ! -s "$INSTALL_DIR/config.json" ]]; then
-    echo "{}" > "$INSTALL_DIR/config.json"
+    echo '{"cpu":{"memory-pool":true}}' > "$INSTALL_DIR/config.json"
 elif [[ "$ENABLE_WEBUI" -eq 0 ]]; then
     # Ensure previously saved http.enabled=true is disabled when Web UI is off
     sed -i '/"http": {/,/}/ s/"enabled": true/"enabled": false/' "$INSTALL_DIR/config.json" 2>/dev/null || true
@@ -279,6 +377,18 @@ fi
 # 7. Configure Systemd Service
 echo "[+] Registering Systemd service (xmrig.service)..."
 EXEC_CMD="$INSTALL_DIR/xmrig -c $INSTALL_DIR/config.json -o $POOL -u $WALLET --rig-id $RIG_ID --keepalive --tls --cpu-priority $PRIORITY --cpu-max-threads-hint $CPU_HINT --randomx-mode=$RANDOMX_MODE --donate-level 0"
+if [[ "$ENABLE_1GB_PAGES" -eq 1 ]]; then
+    EXEC_CMD="$EXEC_CMD --randomx-1gb-pages"
+fi
+if [[ "$ENABLE_HUGEPAGES_JIT" -eq 1 ]]; then
+    EXEC_CMD="$EXEC_CMD --huge-pages-jit"
+fi
+if [[ "$CPU_YIELD" -eq 0 ]]; then
+    EXEC_CMD="$EXEC_CMD --cpu-no-yield"
+fi
+if [[ "$CACHE_QOS" -eq 1 ]]; then
+    EXEC_CMD="$EXEC_CMD --randomx-cache-qos"
+fi
 if [[ "$ENABLE_WEBUI" -eq 1 ]]; then
     EXEC_CMD="$EXEC_CMD --http-host 0.0.0.0 --http-port $HTTP_PORT"
 fi

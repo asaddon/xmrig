@@ -19,12 +19,13 @@ case " ${EXTRA_ARGS} " in
     *) CUSTOM_CONFIG=0 ;;
 esac
 
-# Auto-seed config.json if missing or empty so XMRig persists algo-perf benchmarks across restarts
+# Auto-seed config.json if missing or empty so XMRig persists algo-perf benchmarks
+# and enables persistent huge-page scratchpad pooling across MoneroOcean algo switches
 if [ "$CUSTOM_CONFIG" -eq 0 ]; then
     CONFIG_DIR="$(dirname "$CONFIG_FILE")"
     mkdir -p "$CONFIG_DIR" 2>/dev/null || true
     if [ ! -s "$CONFIG_FILE" ] && [ -w "$CONFIG_DIR" ]; then
-        echo "{}" > "$CONFIG_FILE"
+        echo '{"cpu":{"memory-pool":true}}' > "$CONFIG_FILE"
     fi
 fi
 
@@ -35,7 +36,24 @@ if [ -n "$POOL_URL" ] && [ -n "$WALLET_ADDRESS" ]; then
     if [ "$CUSTOM_CONFIG" -eq 0 ] && [ -s "$CONFIG_FILE" ]; then
         ARGS="-c ${CONFIG_FILE}"
     fi
-    ARGS="${ARGS} -o ${POOL_URL} -u ${WALLET_ADDRESS} -p ${POOL_PASS:-${PASSWORD:-x}} --donate-level ${DONATE_LEVEL:-1} --http-host 0.0.0.0 --http-port ${HTTP_PORT:-18080}"
+    ARGS="${ARGS} -o ${POOL_URL} -u ${WALLET_ADDRESS} -p ${POOL_PASS:-${PASSWORD:-x}} --keepalive --donate-level ${DONATE_LEVEL:-1} --http-host 0.0.0.0 --http-port ${HTTP_PORT:-18080}"
+    # Enable TLS when POOL_TLS is true, or auto-enable on MoneroOcean TLS port 20004 / stratum+ssl://
+    ENABLE_TLS=0
+    case "${POOL_TLS}" in
+        true|TRUE|1|yes|YES) ENABLE_TLS=1 ;;
+        false|FALSE|0|no|NO) ENABLE_TLS=0 ;;
+        "")
+            case "${POOL_URL}" in
+                *:20004|stratum+ssl://*) ENABLE_TLS=1 ;;
+            esac
+            ;;
+    esac
+    if [ "$ENABLE_TLS" -eq 1 ]; then
+        case " ${EXTRA_ARGS} " in
+            *" --tls "*) ;;
+            *) ARGS="${ARGS} --tls" ;;
+        esac
+    fi
     [ -n "$RIG_ID" ] && ARGS="${ARGS} --rig-id ${RIG_ID}"
     [ -n "$ALGO" ] && ARGS="${ARGS} -a ${ALGO}"
     [ -n "$COIN" ] && ARGS="${ARGS} --coin ${COIN}"

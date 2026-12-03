@@ -83,6 +83,12 @@ services:
     # Low CPU weight ensures miner yields to host apps and other containers
     cpu_shares: 64
 
+    # Allow locking Huge Pages into RAM without hitting container memlock limits
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+
     # Web monitoring port
     ports:
       - "18080:18080"
@@ -105,6 +111,7 @@ volumes:
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `POOL_URL` | `gulf.moneroocean.stream:20004` | Mining pool host and port (`20004` for TLS). |
+| `POOL_TLS` | *(Auto on `:20004`)* | Force TLS on (`true`) or off (`false`); auto-enabled for port `20004` and `stratum+ssl://`. |
 | `WALLET_ADDRESS` | *(Configured default)* | Your Monero (`4...` or `8...`) wallet address. |
 | `RIG_ID` | `Office-Server` | Worker name displayed on pool dashboard. |
 | `POOL_PASS` | `x` | Pool password (or custom diff like `x~50000`). |
@@ -129,11 +136,12 @@ echo "vm.nr_hugepages=1280" | sudo tee -a /etc/sysctl.conf
 On dedicated AMD Ryzen servers (e.g. 3900X, 5900X, 7950X), XMRig can apply hardware prefetcher adjustments for an extra **+5% to +8%** hashrate:
 
 ```bash
-# Load MSR module on the host
-sudo modprobe msr
+# Load MSR module with writes enabled on the host (required on Linux 5.9+)
+sudo modprobe msr allow_writes=on
 echo "msr" | sudo tee -a /etc/modules
+echo "options msr allow_writes=on" | sudo tee /etc/modprobe.d/msr.conf
 ```
-Then add `privileged: true` to your Docker Compose file.
+Then mount `/dev/cpu:/dev/cpu`, set `ulimits.memlock: -1`, and enable `cap_add: [SYS_RAWIO, SYS_ADMIN]` (or `privileged: true`) in your Docker Compose file.
 
 ### 3. Finding Your Optimal Thread Count
 For RandomX, each mining thread requires **2.0 MB of L3 Cache**:
@@ -151,7 +159,7 @@ docker run --rm asaddon/xmrig-mo --bench=250K --threads=12
 ### 4. Skip Startup Calibration by Persisting `config.json` (Instant Restarts)
 On startup, MoneroOcean tests your CPU across ~15 algorithms and records the hashrates into an internal table called `"algo-perf"`. Because Docker containers have ephemeral filesystems, recreating or updating a container without a persistent volume forces XMRig to spend **3 to 5 minutes recalibrating on every single boot**.
 
-The container entrypoint automatically seeds `/xmrig/config.json` on first boot and passes `-c /xmrig/config.json` **before** your environment variables — meaning saved `algo-perf` benchmarks are loaded automatically while any changes to `WALLET_ADDRESS`, `RIG_ID`, `POOL_URL`, or `EXTRA_ARGS` still take effect immediately.
+The container entrypoint automatically seeds `/xmrig/config.json` (with `"cpu": {"memory-pool": true}` for persistent huge-page scratchpad pooling) on first boot and passes `-c /xmrig/config.json` **before** your environment variables — meaning saved `algo-perf` benchmarks are loaded automatically while any changes to `WALLET_ADDRESS`, `RIG_ID`, `POOL_URL`, or `EXTRA_ARGS` still take effect immediately.
 
 All you need is a persistent volume mounted at `/xmrig` (either a Docker named volume or a host bind mount):
 
