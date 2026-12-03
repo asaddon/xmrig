@@ -148,6 +148,18 @@ struct FlexCnTable {
 	}
 };
 
+#if defined(XMRIG_ARM) || defined(XMRIG_RISCV)
+// CryptoNight_arm.h explodes/implodes full Algorithm::l3() without the x86 half_mem split.
+static constexpr size_t kFlexCnSizes[CN_HASH_FUNC_COUNT] = {
+	Algorithm::l3(Algorithm::CN_GR_0), // 512 KB
+	Algorithm::l3(Algorithm::CN_GR_1), // 512 KB
+	Algorithm::l3(Algorithm::CN_GR_2), // 2 MB
+	Algorithm::l3(Algorithm::CN_GR_3), // 1 MB
+	Algorithm::l3(Algorithm::CN_GR_4), // 256 KB
+	Algorithm::l3(Algorithm::CN_GR_5), // 256 KB
+};
+static constexpr uint32_t kFlexMaxWay[CN_HASH_FUNC_COUNT] = { 2, 2, 1, 2, 2, 2 };
+#else
 static constexpr size_t kFlexCnSizes[CN_HASH_FUNC_COUNT] = {
 	Algorithm::l3(Algorithm::CN_GR_0),     // 512 KB
 	Algorithm::l3(Algorithm::CN_GR_1) / 2, // 256 KB
@@ -156,10 +168,6 @@ static constexpr size_t kFlexCnSizes[CN_HASH_FUNC_COUNT] = {
 	Algorithm::l3(Algorithm::CN_GR_4),     // 256 KB
 	Algorithm::l3(Algorithm::CN_GR_5) / 2, // 128 KB
 };
-
-#if defined(XMRIG_ARM) || defined(XMRIG_RISCV)
-static constexpr uint32_t kFlexMaxWay[CN_HASH_FUNC_COUNT] = { 2, 2, 1, 2, 2, 2 };
-#else
 static constexpr uint32_t kFlexMaxWay[CN_HASH_FUNC_COUNT] = { 4, 4, 1, 2, 4, 4 };
 #endif
 
