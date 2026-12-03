@@ -16,6 +16,8 @@ COPY . .
 
 # Set DONATE_LEVEL via build arg: defaults to 1 (enabled like original), can be set to 0 to disable
 ARG DONATE_LEVEL=1
+ARG WITH_LTO=ON
+ARG XMRIG_ARCH=""
 
 RUN cmake -Bbuild \
     -DCMAKE_BUILD_TYPE=Release \
@@ -23,6 +25,8 @@ RUN cmake -Bbuild \
     -DWITH_TLS=ON \
     -DWITH_OPENCL=OFF \
     -DWITH_CUDA=OFF \
+    -DWITH_LTO=${WITH_LTO} \
+    -DXMRIG_ARCH=${XMRIG_ARCH} \
     -DDONATE_LEVEL=${DONATE_LEVEL} \
     && cmake --build build -- -j$(nproc)
 

@@ -59,7 +59,7 @@ if (WITH_RANDOMX)
         # MoneroOcean: Panthera/Scala RandomX configuration adds yespower/K12 helpers.
         src/crypto/randomx/panthera/sha256.c
         src/crypto/randomx/panthera/KangarooTwelve.c
-        src/crypto/randomx/panthera/KeccakP-1600-reference.c
+        src/crypto/randomx/panthera/KeccakP-1600-opt64.c
         src/crypto/randomx/panthera/KeccakSpongeWidth1600.c
         src/crypto/randomx/panthera/yespower-opt.c
         # End MoneroOcean

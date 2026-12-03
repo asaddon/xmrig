@@ -64,7 +64,7 @@ set(HASH_TEST_SOURCES
     ${XMRIG_ROOT}/src/crypto/randomx/dataset.cpp
     ${XMRIG_ROOT}/src/crypto/randomx/instructions_portable.cpp
     ${XMRIG_ROOT}/src/crypto/randomx/panthera/KangarooTwelve.c
-    ${XMRIG_ROOT}/src/crypto/randomx/panthera/KeccakP-1600-reference.c
+    ${XMRIG_ROOT}/src/crypto/randomx/panthera/KeccakP-1600-opt64.c
     ${XMRIG_ROOT}/src/crypto/randomx/panthera/KeccakSpongeWidth1600.c
     ${XMRIG_ROOT}/src/crypto/randomx/panthera/sha256.c
     ${XMRIG_ROOT}/src/crypto/randomx/panthera/yespower-opt.c
