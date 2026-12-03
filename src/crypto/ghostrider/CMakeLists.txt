@@ -19,6 +19,7 @@ set(HEADERS
     sph_simd.h
     sph_skein.h
     sph_whirlpool.h
+    sph_simd_x86.h
     ghostrider.h
 )
 
@@ -39,6 +40,7 @@ set(SOURCES
     sph_sha2.c
     sph_skein.c
     sph_whirlpool.c
+    sph_simd_x86.c
     ghostrider.cpp
 )
 
@@ -59,6 +61,7 @@ if (CMAKE_C_COMPILER_ID MATCHES MSVC)
     set_source_files_properties(sph_sha2.c PROPERTIES COMPILE_FLAGS_RELEASE "/O1 /Oi /Os")
     set_source_files_properties(sph_skein.c PROPERTIES COMPILE_FLAGS_RELEASE "/O1 /Oi /Os")
     set_source_files_properties(sph_whirlpool.c PROPERTIES COMPILE_FLAGS_RELEASE "/O1 /Oi /Os")
+    set_source_files_properties(sph_simd_x86.c PROPERTIES COMPILE_FLAGS_RELEASE "/O2")
 elseif (CMAKE_C_COMPILER_ID MATCHES GNU OR CMAKE_C_COMPILER_ID MATCHES Clang)
     set_source_files_properties(sph_blake.c PROPERTIES COMPILE_FLAGS "-Os")
     set_source_files_properties(sph_bmw.c PROPERTIES COMPILE_FLAGS "-Os")
@@ -66,16 +69,21 @@ elseif (CMAKE_C_COMPILER_ID MATCHES GNU OR CMAKE_C_COMPILER_ID MATCHES Clang)
     set_source_files_properties(sph_echo.c PROPERTIES COMPILE_FLAGS "-Os")
     set_source_files_properties(sph_fugue.c PROPERTIES COMPILE_FLAGS "-Os")
     set_source_files_properties(sph_groestl.c PROPERTIES COMPILE_FLAGS "-Os")
-    set_source_files_properties(sph_hamsi.c PROPERTIES COMPILE_FLAGS "-Os")
-    set_source_files_properties(sph_jh.c PROPERTIES COMPILE_FLAGS "-Os -fno-tree-vrp")
+    set_source_files_properties(sph_hamsi.c PROPERTIES COMPILE_FLAGS "-O3")
+    set_source_files_properties(sph_jh.c PROPERTIES COMPILE_FLAGS "-O3 -fno-tree-vrp")
     set_source_files_properties(sph_keccak.c PROPERTIES COMPILE_FLAGS "-Os")
-    set_source_files_properties(sph_luffa.c PROPERTIES COMPILE_FLAGS "-Os -Wno-unused-const-variable")
+    set_source_files_properties(sph_luffa.c PROPERTIES COMPILE_FLAGS "-O3 -Wno-unused-const-variable")
     set_source_files_properties(sph_shabal.c PROPERTIES COMPILE_FLAGS "-Os")
     set_source_files_properties(sph_shavite.c PROPERTIES COMPILE_FLAGS "-Os")
     set_source_files_properties(sph_simd.c PROPERTIES COMPILE_FLAGS "-Os")
     set_source_files_properties(sph_sha2.c PROPERTIES COMPILE_FLAGS "-Os")
     set_source_files_properties(sph_skein.c PROPERTIES COMPILE_FLAGS "-Os")
     set_source_files_properties(sph_whirlpool.c PROPERTIES COMPILE_FLAGS "-Os")
+    if (NOT XMRIG_ARM AND NOT XMRIG_RISCV)
+        set_source_files_properties(sph_simd_x86.c PROPERTIES COMPILE_FLAGS "-O3 -maes")
+    else()
+        set_source_files_properties(sph_simd_x86.c PROPERTIES COMPILE_FLAGS "-O3")
+    endif()
 endif()
 
 include_directories(.)

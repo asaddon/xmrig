@@ -19,6 +19,11 @@
 #include "crypto/common/VirtualMemory.h"
 #include "crypto/flex/flex.h"
 #include "crypto/ghostrider/ghostrider.h"
+#include "crypto/ghostrider/sph_cubehash.h"
+#include "crypto/ghostrider/sph_echo.h"
+#include "crypto/ghostrider/sph_luffa.h"
+#include "crypto/ghostrider/sph_shavite.h"
+#include "crypto/ghostrider/sph_simd_x86.h"
 #include "crypto/randomx/intrin_portable.h"
 #include "crypto/randomx/randomx.h"
 #include "crypto/rx/RxAlgo.h"
@@ -196,6 +201,47 @@ static void verifyGhostRider(TestState &state)
     }
 
     state.expect("ghostrider", hash1, test_output_gr, sizeof(hash1));
+
+#ifdef XMRIG_GHOSTRIDER_SIMD_X86
+    if (Cpu::info()->hasAES() && Cpu::info()->has(ICpuInfo::FLAG_SSE41)) {
+        static const size_t lengths[] = { 0, 1, 31, 32, 64, 80, 109, 110, 128 };
+        uint8_t input[128];
+        for (size_t i = 0; i < sizeof(input); ++i) {
+            input[i] = static_cast<uint8_t>(i * 37 + 13);
+        }
+
+        uint8_t ref[64], opt[64];
+        for (size_t len : lengths) {
+            sph_echo512_context echoCtx;
+            sph_echo512_init(&echoCtx);
+            sph_echo512(&echoCtx, input, len);
+            sph_echo512_close(&echoCtx, ref);
+            xmrig_echo512_aesni(input, len, opt);
+            state.expect("sph/echo512-aesni", opt, ref, sizeof(ref));
+
+            sph_shavite512_context shaviteCtx;
+            sph_shavite512_init(&shaviteCtx);
+            sph_shavite512(&shaviteCtx, input, len);
+            sph_shavite512_close(&shaviteCtx, ref);
+            xmrig_shavite512_aesni(input, len, opt);
+            state.expect("sph/shavite512-aesni", opt, ref, sizeof(ref));
+
+            sph_cubehash512_context cubeCtx;
+            sph_cubehash512_init(&cubeCtx);
+            sph_cubehash512(&cubeCtx, input, len);
+            sph_cubehash512_close(&cubeCtx, ref);
+            xmrig_cubehash512_sse2(input, len, opt);
+            state.expect("sph/cubehash512-sse2", opt, ref, sizeof(ref));
+
+            sph_luffa512_context luffaCtx;
+            sph_luffa512_init(&luffaCtx);
+            sph_luffa512(&luffaCtx, input, len);
+            sph_luffa512_close(&luffaCtx, ref);
+            xmrig_luffa512_sse2(input, len, opt);
+            state.expect("sph/luffa512-sse2", opt, ref, sizeof(ref));
+        }
+    }
+#endif
 }
 
 
@@ -213,9 +259,24 @@ static Hash flexHash()
     };
 
     const Algorithm algorithm(Algorithm::FLEX_KCN);
-    CnContext ctx(algorithm.l3(), 1);
+    CnContext ctx(algorithm.l3(), 8);
     Hash out{};
     flex_hash(reinterpret_cast<const char *>(header), reinterpret_cast<char *>(out.data()), ctx.data());
+
+    std::array<uint8_t, 8 * 80> blobs{};
+    std::array<uint8_t, 8 * 32> octaOut{};
+    for (size_t i = 0; i < 8; ++i) {
+        std::memcpy(blobs.data() + i * 80, header, 80);
+        blobs[i * 80 + 76] = static_cast<uint8_t>(i);
+    }
+    flex_hash_octa(blobs.data(), 80, octaOut.data(), ctx.data());
+    for (size_t i = 0; i < 8; ++i) {
+        Hash single{};
+        flex_hash(reinterpret_cast<const char *>(blobs.data() + i * 80), reinterpret_cast<char *>(single.data()), ctx.data());
+        if (std::memcmp(single.data(), octaOut.data() + i * 32, 32) != 0) {
+            throw std::runtime_error("flex_hash_octa mismatch against single flex_hash");
+        }
+    }
 
     return out;
 }

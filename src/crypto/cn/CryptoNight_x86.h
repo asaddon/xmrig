@@ -1287,7 +1287,7 @@ static NOINLINE void cryptonight_single_hash_gr_sse41(const uint8_t* __restrict_
 }
 
 
-template<Algorithm::Id ALGO>
+template<Algorithm::Id ALGO, CnHash::Finalizer FINALIZER = CnHash::Finalizer::Standard>
 static NOINLINE void cryptonight_double_hash_gr_sse41(const uint8_t *__restrict__ input, size_t size, uint8_t *__restrict__ output, cryptonight_ctx **__restrict__ ctx, uint64_t height)
 {
     constexpr CnAlgo<ALGO> props;
@@ -1346,13 +1346,14 @@ static NOINLINE void cryptonight_double_hash_gr_sse41(const uint8_t *__restrict_
     keccakf(reinterpret_cast<uint64_t*>(ctx[0]->state), 24);
     keccakf(reinterpret_cast<uint64_t*>(ctx[1]->state), 24);
 
-    extra_hashes[ctx[0]->state[0] & 3](ctx[0]->state, 200, output);
-    extra_hashes[ctx[1]->state[0] & 3](ctx[1]->state, 200, output + 32);
+    constexpr size_t outStride = (FINALIZER == CnHash::Finalizer::Flex) ? 64 : 32;
+    cryptonight_final_hash<FINALIZER>(ctx[0]->state, output);
+    cryptonight_final_hash<FINALIZER>(ctx[1]->state, output + outStride);
 }
 #endif
 
 
-template<Algorithm::Id ALGO, bool SOFT_AES>
+template<Algorithm::Id ALGO, bool SOFT_AES, CnHash::Finalizer FINALIZER = CnHash::Finalizer::Standard>
 inline void cryptonight_double_hash(const uint8_t *__restrict__ input, size_t size, uint8_t *__restrict__ output, cryptonight_ctx **__restrict__ ctx, uint64_t height)
 {
 #   ifdef XMRIG_FEATURE_ASM
@@ -1365,7 +1366,7 @@ inline void cryptonight_double_hash(const uint8_t *__restrict__ input, size_t si
         case Algorithm::CN_GR_4:
         case Algorithm::CN_GR_5:
             if (cn_sse41_enabled) {
-                cryptonight_double_hash_gr_sse41<ALGO>(input, size, output, ctx, height);
+                cryptonight_double_hash_gr_sse41<ALGO, FINALIZER>(input, size, output, ctx, height);
                 return;
             }
             break;
@@ -1630,13 +1631,14 @@ inline void cryptonight_double_hash(const uint8_t *__restrict__ input, size_t si
     keccakf(h0, 24);
     keccakf(h1, 24);
 
-    extra_hashes[ctx[0]->state[0] & 3](ctx[0]->state, 200, output);
-    extra_hashes[ctx[1]->state[0] & 3](ctx[1]->state, 200, output + 32);
+    constexpr size_t outStride = (FINALIZER == CnHash::Finalizer::Flex) ? 64 : 32;
+    cryptonight_final_hash<FINALIZER>(ctx[0]->state, output);
+    cryptonight_final_hash<FINALIZER>(ctx[1]->state, output + outStride);
 }
 
 
 #ifdef XMRIG_FEATURE_ASM
-template<Algorithm::Id ALGO>
+template<Algorithm::Id ALGO, CnHash::Finalizer FINALIZER = CnHash::Finalizer::Standard>
 static NOINLINE void cryptonight_quad_hash_gr_sse41(const uint8_t* __restrict__ input, size_t size, uint8_t* __restrict__ output, cryptonight_ctx** __restrict__ ctx, uint64_t height)
 {
     constexpr CnAlgo<ALGO> props;
@@ -1706,10 +1708,11 @@ static NOINLINE void cryptonight_quad_hash_gr_sse41(const uint8_t* __restrict__ 
     keccakf(reinterpret_cast<uint64_t*>(ctx[2]->state), 24);
     keccakf(reinterpret_cast<uint64_t*>(ctx[3]->state), 24);
 
-    extra_hashes[ctx[0]->state[0] & 3](ctx[0]->state, 200, output);
-    extra_hashes[ctx[1]->state[0] & 3](ctx[1]->state, 200, output + 32);
-    extra_hashes[ctx[2]->state[0] & 3](ctx[2]->state, 200, output + 64);
-    extra_hashes[ctx[3]->state[0] & 3](ctx[3]->state, 200, output + 96);
+    constexpr size_t outStride = (FINALIZER == CnHash::Finalizer::Flex) ? 64 : 32;
+    cryptonight_final_hash<FINALIZER>(ctx[0]->state, output);
+    cryptonight_final_hash<FINALIZER>(ctx[1]->state, output + outStride);
+    cryptonight_final_hash<FINALIZER>(ctx[2]->state, output + outStride * 2);
+    cryptonight_final_hash<FINALIZER>(ctx[3]->state, output + outStride * 3);
 }
 #endif
 
@@ -1904,7 +1907,7 @@ inline void cryptonight_triple_hash(const uint8_t *__restrict__ input, size_t si
 }
 
 
-template<Algorithm::Id ALGO, bool SOFT_AES>
+template<Algorithm::Id ALGO, bool SOFT_AES, CnHash::Finalizer FINALIZER = CnHash::Finalizer::Standard>
 inline void cryptonight_quad_hash(const uint8_t *__restrict__ input, size_t size, uint8_t *__restrict__ output, cryptonight_ctx **__restrict__ ctx, uint64_t height)
 {
 #   ifdef XMRIG_FEATURE_ASM
@@ -1917,7 +1920,7 @@ inline void cryptonight_quad_hash(const uint8_t *__restrict__ input, size_t size
         case Algorithm::CN_GR_4:
         case Algorithm::CN_GR_5:
             if (cn_sse41_enabled) {
-                cryptonight_quad_hash_gr_sse41<ALGO>(input, size, output, ctx, height);
+                cryptonight_quad_hash_gr_sse41<ALGO, FINALIZER>(input, size, output, ctx, height);
                 return;
             }
             break;
@@ -2029,9 +2032,10 @@ inline void cryptonight_quad_hash(const uint8_t *__restrict__ input, size_t size
         cn_implode_scratchpad<ALGO, SOFT_AES, 0>(ctx[3]);
     }
 
+    constexpr size_t outStride = (FINALIZER == CnHash::Finalizer::Flex) ? 64 : 32;
     for (size_t i = 0; i < 4; i++) {
         keccakf(reinterpret_cast<uint64_t*>(ctx[i]->state), 24);
-        extra_hashes[ctx[i]->state[0] & 3](ctx[i]->state, 200, output + 32 * i);
+        cryptonight_final_hash<FINALIZER>(ctx[i]->state, output + outStride * i);
     }
 }
 

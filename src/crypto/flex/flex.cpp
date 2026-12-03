@@ -4,6 +4,7 @@
 #include <stdbool.h>
 
 #include "crypto/cn/CnHash.h"
+#include "crypto/cn/CryptoNight.h"
 #include "backend/cpu/Cpu.h"
 
 extern "C" {
@@ -23,6 +24,7 @@ extern "C" {
 #include "../ghostrider/sph_shabal.h"
 #include "../ghostrider/sph_whirlpool.h"
 #include "../ghostrider/sph_sha2.h"
+#include "../ghostrider/sph_simd_x86.h"
 #include "./flex_keccak.h"
 }
 #include <stdio.h>
@@ -115,18 +117,51 @@ void SwapBytes(void *pv, unsigned int n)
 namespace {
 
 struct FlexCnTable {
-	cn_hash_fun fn[CN_HASH_FUNC_COUNT];
+	cn_hash_fun fn1[CN_HASH_FUNC_COUNT];
+	cn_hash_fun fn2[CN_HASH_FUNC_COUNT];
+	cn_hash_fun fn4[CN_HASH_FUNC_COUNT];
+	bool hwSimd;
 
 	FlexCnTable() {
-		const CnHash::AlgoVariant av = Cpu::info()->hasAES() ? CnHash::AV_SINGLE : CnHash::AV_SINGLE_SOFT;
-		fn[CNDark]       = CnHash::fn(Algorithm::CN_GR_0, av, Assembly::AUTO, CnHash::Finalizer::Flex);
-		fn[CNDarklite]   = CnHash::fn(Algorithm::CN_GR_1, av, Assembly::AUTO, CnHash::Finalizer::Flex);
-		fn[CNFast]       = CnHash::fn(Algorithm::CN_GR_2, av, Assembly::AUTO, CnHash::Finalizer::Flex);
-		fn[CNLite]       = CnHash::fn(Algorithm::CN_GR_3, av, Assembly::AUTO, CnHash::Finalizer::Flex);
-		fn[CNTurtle]     = CnHash::fn(Algorithm::CN_GR_4, av, Assembly::AUTO, CnHash::Finalizer::Flex);
-		fn[CNTurtlelite] = CnHash::fn(Algorithm::CN_GR_5, av, Assembly::AUTO, CnHash::Finalizer::Flex);
+		const bool hwAES = Cpu::info()->hasAES();
+#ifdef XMRIG_GHOSTRIDER_SIMD_X86
+		hwSimd = hwAES && Cpu::info()->has(ICpuInfo::FLAG_SSE41);
+#else
+		hwSimd = false;
+#endif
+		const CnHash::AlgoVariant av1 = hwAES ? CnHash::AV_SINGLE : CnHash::AV_SINGLE_SOFT;
+		const CnHash::AlgoVariant av2 = hwAES ? CnHash::AV_DOUBLE : CnHash::AV_DOUBLE_SOFT;
+		const CnHash::AlgoVariant av4 = hwAES ? CnHash::AV_QUAD   : CnHash::AV_QUAD_SOFT;
+		static constexpr Algorithm::Id ids[CN_HASH_FUNC_COUNT] = {
+			Algorithm::CN_GR_0,
+			Algorithm::CN_GR_1,
+			Algorithm::CN_GR_2,
+			Algorithm::CN_GR_3,
+			Algorithm::CN_GR_4,
+			Algorithm::CN_GR_5,
+		};
+		for (int i = 0; i < CN_HASH_FUNC_COUNT; ++i) {
+			fn1[i] = CnHash::fn(ids[i], av1, Assembly::AUTO, CnHash::Finalizer::Flex);
+			fn2[i] = CnHash::fn(ids[i], av2, Assembly::AUTO, CnHash::Finalizer::Flex);
+			fn4[i] = CnHash::fn(ids[i], av4, Assembly::AUTO, CnHash::Finalizer::Flex);
+		}
 	}
 };
+
+static constexpr size_t kFlexCnSizes[CN_HASH_FUNC_COUNT] = {
+	Algorithm::l3(Algorithm::CN_GR_0),     // 512 KB
+	Algorithm::l3(Algorithm::CN_GR_1) / 2, // 256 KB
+	Algorithm::l3(Algorithm::CN_GR_2),     // 2 MB
+	Algorithm::l3(Algorithm::CN_GR_3),     // 1 MB
+	Algorithm::l3(Algorithm::CN_GR_4),     // 256 KB
+	Algorithm::l3(Algorithm::CN_GR_5) / 2, // 128 KB
+};
+
+#if defined(XMRIG_ARM) || defined(XMRIG_RISCV)
+static constexpr uint32_t kFlexMaxWay[CN_HASH_FUNC_COUNT] = { 2, 2, 1, 2, 2, 2 };
+#else
+static constexpr uint32_t kFlexMaxWay[CN_HASH_FUNC_COUNT] = { 4, 4, 1, 2, 4, 4 };
+#endif
 
 union FlexHashCtx {
 	sph_blake512_context blake;
@@ -145,7 +180,10 @@ union FlexHashCtx {
 	sph_whirlpool_context whirlpool;
 };
 
-static inline void runCoreHash(uint8_t algo, FlexHashCtx& hctx, const void* in, size_t size, uint32_t* hash) {
+static inline void runCoreHash(uint8_t algo, FlexHashCtx& hctx, const void* in, size_t size, uint32_t* hash, bool hwSimd) {
+#ifndef XMRIG_GHOSTRIDER_SIMD_X86
+	(void)hwSimd;
+#endif
 	switch (algo) {
 	case BLAKE:
 		sph_blake512_init(&hctx.blake);
@@ -173,16 +211,34 @@ static inline void runCoreHash(uint8_t algo, FlexHashCtx& hctx, const void* in, 
 		sph_skein512_close(&hctx.skein, hash);
 		break;
 	case LUFFA:
+#ifdef XMRIG_GHOSTRIDER_SIMD_X86
+		if (hwSimd) {
+			xmrig_luffa512_sse2(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+			break;
+		}
+#endif
 		sph_luffa512_init(&hctx.luffa);
 		sph_luffa512(&hctx.luffa, in, size);
 		sph_luffa512_close(&hctx.luffa, hash);
 		break;
 	case CUBEHASH:
+#ifdef XMRIG_GHOSTRIDER_SIMD_X86
+		if (hwSimd) {
+			xmrig_cubehash512_sse2(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+			break;
+		}
+#endif
 		sph_cubehash512_init(&hctx.cubehash);
 		sph_cubehash512(&hctx.cubehash, in, size);
 		sph_cubehash512_close(&hctx.cubehash, hash);
 		break;
 	case SHAVITE:
+#ifdef XMRIG_GHOSTRIDER_SIMD_X86
+		if (hwSimd) {
+			xmrig_shavite512_aesni(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+			break;
+		}
+#endif
 		sph_shavite512_init(&hctx.shavite);
 		sph_shavite512(&hctx.shavite, in, size);
 		sph_shavite512_close(&hctx.shavite, hash);
@@ -193,6 +249,12 @@ static inline void runCoreHash(uint8_t algo, FlexHashCtx& hctx, const void* in, 
 		sph_simd512_close(&hctx.simd, hash);
 		break;
 	case ECHO:
+#ifdef XMRIG_GHOSTRIDER_SIMD_X86
+		if (hwSimd) {
+			xmrig_echo512_aesni(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+			break;
+		}
+#endif
 		sph_echo512_init(&hctx.echo);
 		sph_echo512(&hctx.echo, in, size);
 		sph_echo512_close(&hctx.echo, hash);
@@ -241,11 +303,11 @@ void flex_hash(const char* input, char* output, cryptonight_ctx** ctx) {
 
 	for (unsigned int stage = 0; stage < 3; ++stage) {
 		for (unsigned int j = 0; j < 5; ++j) {
-			runCoreHash(selectedAlgoOutput[stage * 5 + j], hctx, in, size, hash);
+			runCoreHash(selectedAlgoOutput[stage * 5 + j], hctx, in, size, hash, cnTable.hwSimd);
 			in = hash;
 			size = 64;
 		}
-		const cn_hash_fun f = cnTable.fn[selectedCNAlgoOutput[stage]];
+		const cn_hash_fun f = cnTable.fn1[selectedCNAlgoOutput[stage]];
 		if (f) {
 			f(reinterpret_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash), ctx, 0);
 		}
@@ -255,4 +317,115 @@ void flex_hash(const char* input, char* output, cryptonight_ctx** ctx) {
 	flex_keccak256(&hctx.keccak, in, size);
 	flex_keccak256_close(&hctx.keccak, hash);
 	memcpy(output, hash, 32);
+}
+
+void flex_hash_octa(const uint8_t* input, size_t size, uint8_t* output, cryptonight_ctx** ctx) {
+	static const FlexCnTable cnTable;
+	constexpr unsigned int N = 8;
+
+	uint8_t* saved_memory[N];
+	for (unsigned int k = 0; k < N; ++k) {
+		saved_memory[k] = ctx[k]->memory;
+	}
+
+	alignas(64) uint32_t hashes[N][16];
+	uint8_t selectedAlgo[N][15] = {};
+	uint8_t selectedCN[N][6] = {};
+	FlexHashCtx hctx;
+
+	for (unsigned int k = 0; k < N; ++k) {
+		flex_keccak512_init(&hctx.keccak);
+		flex_keccak512(&hctx.keccak, input + k * size, size);
+		flex_keccak512_close(&hctx.keccak, hashes[k]);
+		getAlgoString(hashes[k], 64, selectedAlgo[k], 14);
+		getAlgoString(hashes[k], 64, selectedCN[k], 6);
+	}
+
+	alignas(64) uint8_t batch_in[4 * 64];
+	alignas(64) uint8_t batch_out[4 * 64];
+
+	for (unsigned int stage = 0; stage < 3; ++stage) {
+		// Run 5 core hashes per nonce
+		for (unsigned int k = 0; k < N; ++k) {
+			const void* in = (stage == 0) ? static_cast<const void*>(input + k * size) : static_cast<const void*>(hashes[k]);
+			size_t in_size = (stage == 0) ? size : 64;
+			for (unsigned int j = 0; j < 5; ++j) {
+				runCoreHash(selectedAlgo[k][stage * 5 + j], hctx, in, in_size, hashes[k], cnTable.hwSimd);
+				in = hashes[k];
+				in_size = 64;
+			}
+		}
+
+		// Bucket the 8 nonces by their CN variant for this stage so matching variants
+		// execute together via AV_QUAD / AV_DOUBLE (unlocking multi-way ASM & VAES).
+		uint8_t buckets[CN_HASH_FUNC_COUNT][N];
+		unsigned int counts[CN_HASH_FUNC_COUNT] = {};
+		for (unsigned int k = 0; k < N; ++k) {
+			const uint8_t cn = selectedCN[k][stage];
+			buckets[cn][counts[cn]++] = static_cast<uint8_t>(k);
+		}
+
+		for (unsigned int cn = 0; cn < CN_HASH_FUNC_COUNT; ++cn) {
+			const unsigned int cnt = counts[cn];
+			if (cnt == 0) {
+				continue;
+			}
+
+			const uint32_t maxWay = kFlexMaxWay[cn];
+			const size_t cnSize = kFlexCnSizes[cn];
+
+			// Pack active scratchpads tightly inside ctx[0]'s 2 MB region to stay hot in L3
+			uint8_t* p = saved_memory[0];
+			for (unsigned int m = 0; m < maxWay; ++m) {
+				ctx[m]->memory = p;
+				p += cnSize;
+			}
+
+			// Note: Finalizer::Flex can write 32 bytes (blake256/groestl256, preserving bytes 32..63)
+			// OR 64 bytes (skein512), so multi-way Flex uses a 64-byte output stride pre-seeded
+			// with each lane's existing 64-byte state.
+			unsigned int pos = 0;
+			while (pos < cnt) {
+				const unsigned int rem = cnt - pos;
+				if (rem >= 4 && maxWay >= 4 && cnTable.fn4[cn]) {
+					for (unsigned int m = 0; m < 4; ++m) {
+						memcpy(batch_in + m * 64, hashes[buckets[cn][pos + m]], 64);
+						memcpy(batch_out + m * 64, hashes[buckets[cn][pos + m]], 64);
+					}
+					cnTable.fn4[cn](batch_in, 64, batch_out, ctx, 0);
+					for (unsigned int m = 0; m < 4; ++m) {
+						memcpy(hashes[buckets[cn][pos + m]], batch_out + m * 64, 64);
+					}
+					pos += 4;
+				}
+				else if (rem >= 2 && maxWay >= 2 && cnTable.fn2[cn]) {
+					for (unsigned int m = 0; m < 2; ++m) {
+						memcpy(batch_in + m * 64, hashes[buckets[cn][pos + m]], 64);
+						memcpy(batch_out + m * 64, hashes[buckets[cn][pos + m]], 64);
+					}
+					cnTable.fn2[cn](batch_in, 64, batch_out, ctx, 0);
+					for (unsigned int m = 0; m < 2; ++m) {
+						memcpy(hashes[buckets[cn][pos + m]], batch_out + m * 64, 64);
+					}
+					pos += 2;
+				}
+				else {
+					const unsigned int idx = buckets[cn][pos];
+					cnTable.fn1[cn](reinterpret_cast<const uint8_t*>(hashes[idx]), 64, reinterpret_cast<uint8_t*>(hashes[idx]), ctx, 0);
+					pos += 1;
+				}
+			}
+		}
+	}
+
+	for (unsigned int k = 0; k < N; ++k) {
+		flex_keccak256_init(&hctx.keccak);
+		flex_keccak256(&hctx.keccak, hashes[k], 64);
+		flex_keccak256_close(&hctx.keccak, hashes[k]);
+		memcpy(output + k * 32, hashes[k], 32);
+	}
+
+	for (unsigned int k = 0; k < N; ++k) {
+		ctx[k]->memory = saved_memory[k];
+	}
 }

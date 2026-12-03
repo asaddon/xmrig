@@ -394,6 +394,10 @@ void xmrig::HwlocCpuInfo::processTopLevelCache(hwloc_obj_t cache, const Algorith
         // Always 1 thread per core (it uses additional helper thread when possible)
         cacheHashes = std::min(cacheHashes, cores.size());
     }
+    else if (algorithm == Algorithm::FLEX_KCN) {
+        // Batched Flex processes 8 nonces at a time, bucketing matching CN variants into AV_DOUBLE/AV_QUAD
+        intensity = 8;
+    }
 #   endif
 
     if (cacheHashes >= PUs) {

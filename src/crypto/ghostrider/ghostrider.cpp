@@ -32,6 +32,7 @@
 #include "sph_fugue.h"
 #include "sph_shabal.h"
 #include "sph_whirlpool.h"
+#include "sph_simd_x86.h"
 
 #include "base/io/log/Log.h"
 #include "base/io/log/Tags.h"
@@ -94,6 +95,28 @@ CORE_HASH(14, whirlpool  );
 
 using core_hash_func = void (*)(const uint8_t* data, size_t size, uint8_t* output);
 static const core_hash_func core_hash[15] = { h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14 };
+
+#ifdef XMRIG_GHOSTRIDER_SIMD_X86
+static const core_hash_func core_hash_simd[15] = {
+    h0, h1, h2, h3, h4, h5,
+    xmrig_luffa512_sse2,
+    xmrig_cubehash512_sse2,
+    xmrig_shavite512_aesni,
+    h9,
+    xmrig_echo512_aesni,
+    h11, h12, h13, h14
+};
+#endif
+
+static inline const core_hash_func* get_core_hash()
+{
+#ifdef XMRIG_GHOSTRIDER_SIMD_X86
+    if (xmrig::Cpu::info()->hasAES() && xmrig::Cpu::info()->has(xmrig::ICpuInfo::FLAG_SSE41)) {
+        return core_hash_simd;
+    }
+#endif
+    return core_hash;
+}
 
 namespace xmrig
 {
@@ -586,6 +609,7 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
     }
 
     const CnHash::AlgoVariant* av = Cpu::info()->hasAES() ? av_hw_aes : av_soft_aes;
+    const core_hash_func* const core_fn = get_core_hash();
     const AlgoTune* tune = (helper && helper->m_is8MB) ? tune8MB : tuneDefault;
 
     uint8_t tmp[64 * N];
@@ -593,7 +617,7 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
     if (helper && (tune[cn_indices[0]].threads == 2) && (tune[cn_indices[1]].threads == 2) && (tune[cn_indices[2]].threads == 2)) {
         constexpr size_t n = N / 2;
 
-        helper->launch_task([av, data, size, &ctx_memory, ctx, &cn_indices, &core_indices, &tmp, output, tune]() {
+        helper->launch_task([av, core_fn, data, size, &ctx_memory, ctx, &cn_indices, &core_indices, &tmp, output, tune]() {
 #           ifdef _MSC_VER
             constexpr size_t n = N / 2;
 #           endif
@@ -624,7 +648,7 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
 
                 for (size_t i = 0; i < 5; ++i) {
                     for (size_t j = n; j < N; ++j) {
-                        core_hash[core_indices[part * 5 + i]](input + j * input_size, input_size, tmp + j * 64);
+                        core_fn[core_indices[part * 5 + i]](input + j * input_size, input_size, tmp + j * 64);
                     }
                     input = tmp;
                     input_size = 64;
@@ -668,7 +692,7 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
 
             for (size_t i = 0; i < 5; ++i) {
                 for (size_t j = 0; j < n; ++j) {
-                    core_hash[core_indices[part * 5 + i]](input + j * input_size, input_size, tmp + j * 64);
+                    core_fn[core_indices[part * 5 + i]](input + j * input_size, input_size, tmp + j * 64);
                 }
                 input = tmp;
                 input_size = 64;
@@ -730,13 +754,13 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
             if (helper && (t.threads == 2)) {
                 n = N / 2;
 
-                helper->launch_task([data, size, n, &cn_indices, &core_indices, part, &tmp, av, &t, output, ctx]() {
+                helper->launch_task([data, size, n, &cn_indices, &core_indices, part, &tmp, av, core_fn, &t, output, ctx]() {
                     const uint8_t* input = data;
                     size_t input_size = size;
 
                     for (size_t i = 0; i < 5; ++i) {
                         for (size_t j = n; j < N; ++j) {
-                            core_hash[core_indices[part * 5 + i]](input + j * input_size, input_size, tmp + j * 64);
+                            core_fn[core_indices[part * 5 + i]](input + j * input_size, input_size, tmp + j * 64);
                         }
                         input = tmp;
                         input_size = 64;
@@ -756,7 +780,7 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
 
             for (size_t i = 0; i < 5; ++i) {
                 for (size_t j = 0; j < n; ++j) {
-                    core_hash[core_indices[part * 5 + i]](data + j * size, size, tmp + j * 64);
+                    core_fn[core_indices[part * 5 + i]](data + j * size, size, tmp + j * 64);
                 }
                 data = tmp;
                 size = 64;
@@ -827,6 +851,7 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
     }
 
     const CnHash::AlgoVariant* av = Cpu::info()->hasAES() ? av_hw_aes : av_soft_aes;
+    const core_hash_func* const core_fn = get_core_hash();
 
     uint8_t tmp[64 * N];
 
@@ -852,7 +877,7 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
 
         for (size_t i = 0; i < 5; ++i) {
             for (size_t j = 0; j < N; ++j) {
-                core_hash[core_indices[part * 5 + i]](data + j * size, size, tmp + j * 64);
+                core_fn[core_indices[part * 5 + i]](data + j * size, size, tmp + j * 64);
             }
             data = tmp;
             size = 64;

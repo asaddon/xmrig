@@ -49,11 +49,15 @@
         m_map[algo]->data[AV_PENTA_SOFT][Assembly::NONE]  = cryptonight_penta_hash<algo,  true>;     \
     } while (0)
 
-// MoneroOcean: Flex registers only single-hash CN stages with the Flex finalizer.
+// MoneroOcean: Flex registers single, double, and quad CN stages with the Flex finalizer.
 #define ADD_FN_FLEX(algo) do {                                                                                              \
         m_flexMap[algo] = new cn_hash_fun_array{};                                                                          \
         m_flexMap[algo]->data[AV_SINGLE][Assembly::NONE]      = cryptonight_single_hash<algo, false, 0, Finalizer::Flex>;   \
         m_flexMap[algo]->data[AV_SINGLE_SOFT][Assembly::NONE] = cryptonight_single_hash<algo, true,  0, Finalizer::Flex>;   \
+        m_flexMap[algo]->data[AV_DOUBLE][Assembly::NONE]      = cryptonight_double_hash<algo, false,    Finalizer::Flex>;   \
+        m_flexMap[algo]->data[AV_DOUBLE_SOFT][Assembly::NONE] = cryptonight_double_hash<algo, true,     Finalizer::Flex>;   \
+        m_flexMap[algo]->data[AV_QUAD][Assembly::NONE]        = cryptonight_quad_hash<algo,   false,    Finalizer::Flex>;   \
+        m_flexMap[algo]->data[AV_QUAD_SOFT][Assembly::NONE]   = cryptonight_quad_hash<algo,   true,     Finalizer::Flex>;   \
     } while (0)
 // End MoneroOcean
 

@@ -176,7 +176,7 @@ bool xmrig::CpuWorker<N>::selfTest()
             case Algorithm::GHOSTRIDER_RTM:
                 return (N == 8) && verify(Algorithm::GHOSTRIDER_RTM, test_output_gr);
             case Algorithm::FLEX_KCN:
-                return (N == 1) && verify(Algorithm::FLEX_KCN, test_output_flex);
+                return ((N == 1) || (N == 8)) && verify(Algorithm::FLEX_KCN, test_output_flex);
             default:;
         }
         // End MoneroOcean
@@ -365,7 +365,9 @@ void xmrig::CpuWorker<N>::start()
                             }
                             break;
                         case Algorithm::FLEX_KCN:
-                            if (N == 1) {
+                            if (N == 8) {
+                                flex_hash_octa(m_job.blob(), job.size(), m_hash, m_ctx);
+                            } else if (N == 1) {
                                 flex_hash(reinterpret_cast<const char*>(m_job.blob()), reinterpret_cast<char*>(m_hash), m_ctx);
                             } else {
                                 valid = false;
@@ -491,6 +493,18 @@ bool xmrig::CpuWorker<N>::verify(const Algorithm &algorithm, const uint8_t *refe
           0x44, 0xf8, 0xbd, 0x55, 0x45, 0xc3, 0x16, 0x4a, 0x3a, 0x76, 0xda, 0x50, 0x39, 0x53, 0x28, 0xc9, 0x07, 0x56, 0x33, 0x77,
           0x5b, 0xc4, 0xc8, 0x79, 0x8f, 0xd6, 0x77, 0x2b, 0x70, 0x0d, 0x21, 0x5c, 0xf0, 0xff, 0x0f, 0x1e, 0x00, 0x00, 0x00, 0x00
         };
+        if (N == 8) {
+          uint8_t blobs[8 * 80];
+          uint8_t out[8 * 32] = {};
+          for (size_t i = 0; i < 8; ++i) {
+            memcpy(blobs + i * 80, header, 80);
+            blobs[i * 80 + 76] = static_cast<uint8_t>(i);
+          }
+          flex_hash_octa(blobs, 80, out, m_ctx);
+          char ref1[32] = {};
+          flex_hash(reinterpret_cast<const char*>(blobs + 80), ref1, m_ctx);
+          return (memcmp(referenceValue, out, 32) == 0) && (memcmp(ref1, out + 32, 32) == 0);
+        }
         char hash[32] = {};
         flex_hash(reinterpret_cast<const char*>(header), hash, m_ctx);
         return memcmp(referenceValue, hash, sizeof hash) == 0;
