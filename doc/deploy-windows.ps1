@@ -137,6 +137,20 @@ if (-not [Environment]::Is64BitOperatingSystem) {
     return
 }
 
+# Auto-select MoneroOcean TLS port from active thread count when -Pool was not explicitly passed
+if (-not $PSBoundParameters.ContainsKey("Pool")) {
+    $TotalCpus = [Math]::Max(1, [Environment]::ProcessorCount)
+    $ActiveThreads = [Math]::Max(1, [int][Math]::Round($TotalCpus * $CpuHint / 100.0))
+    $AutoPort = if ($ActiveThreads -le 2) { 20001 }
+        elseif ($ActiveThreads -le 4)     { 20002 }
+        elseif ($ActiveThreads -le 8)     { 20004 }
+        elseif ($ActiveThreads -le 16)    { 20008 }
+        elseif ($ActiveThreads -le 32)    { 20016 }
+        elseif ($ActiveThreads -le 64)    { 20032 }
+        else                              { 20064 }
+    $Pool = "gulf.moneroocean.stream:$AutoPort"
+}
+
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host "--- Starting XMRig Standalone Windows Deployment ---" -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan

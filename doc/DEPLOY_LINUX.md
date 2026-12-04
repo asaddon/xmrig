@@ -86,7 +86,7 @@ curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-lin
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `--wallet <ADDR>` | Built-in default wallet | Monero payout address (prompted interactively if omitted). |
-| `--pool <HOST:PORT>` | `gulf.moneroocean.stream:20004` | Stratum pool URL (TLS enabled). |
+| `--pool <HOST:PORT>` | Auto (`gulf.moneroocean.stream:20001..20064`) | Stratum pool URL (TLS enabled; port auto-selected from active thread count when omitted; pass `:443` on restricted networks). |
 | `--rig-id <NAME>` | `$(hostname)` | Worker name shown on the pool dashboard (prompted if omitted). |
 | `--hint <1-100>` | `100` | `--cpu-max-threads-hint` percentage (`100` bare metal, `75-80` shared VMs). |
 | `--priority <0-5>` | `0` | Process CPU priority (`0` = idle background). |
@@ -137,6 +137,7 @@ INSTALL_DIR="/opt/xmrig"
 XMRIG_VERSION="latest"
 
 WALLET_SET=0
+POOL_SET=0
 RIG_ID_SET=0
 CPU_HINT_SET=0
 WEBUI_SET=0
@@ -147,7 +148,7 @@ UNINSTALL=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --wallet)             WALLET="$2"; WALLET_SET=1; shift 2 ;;
-    --pool)               POOL="$2"; shift 2 ;;
+    --pool)               POOL="$2"; POOL_SET=1; shift 2 ;;
     --rig-id)             RIG_ID="$2"; RIG_ID_SET=1; shift 2 ;;
     --hint)               CPU_HINT="$2"; CPU_HINT_SET=1; shift 2 ;;
     --priority)           PRIORITY="$2"; shift 2 ;;
@@ -263,6 +264,29 @@ fi
 if ! [[ "$CPU_HINT" =~ ^[0-9]+$ ]] || (( CPU_HINT < 1 || CPU_HINT > 100 )); then
   echo "[-] ERROR: --hint must be a number between 1 and 100 (got: $CPU_HINT)"
   exit 1
+fi
+
+# Auto-select MoneroOcean TLS port from active thread count when --pool was not explicitly passed
+if [[ "$POOL_SET" -eq 0 ]]; then
+  TOTAL_CPUS=$(nproc 2>/dev/null || echo 4)
+  ACTIVE_THREADS=$(( (TOTAL_CPUS * CPU_HINT + 50) / 100 ))
+  (( ACTIVE_THREADS < 1 )) && ACTIVE_THREADS=1
+  if (( ACTIVE_THREADS <= 2 )); then
+    AUTO_PORT=20001
+  elif (( ACTIVE_THREADS <= 4 )); then
+    AUTO_PORT=20002
+  elif (( ACTIVE_THREADS <= 8 )); then
+    AUTO_PORT=20004
+  elif (( ACTIVE_THREADS <= 16 )); then
+    AUTO_PORT=20008
+  elif (( ACTIVE_THREADS <= 32 )); then
+    AUTO_PORT=20016
+  elif (( ACTIVE_THREADS <= 64 )); then
+    AUTO_PORT=20032
+  else
+    AUTO_PORT=20064
+  fi
+  POOL="gulf.moneroocean.stream:${AUTO_PORT}"
 fi
 
 echo "============================================================"

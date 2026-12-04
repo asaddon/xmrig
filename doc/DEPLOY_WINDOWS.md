@@ -67,7 +67,7 @@ Pass parameters directly without prompts:
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
 | `-Wallet <ADDR>` | Built-in default wallet | Monero payout address (prompted if omitted). |
-| `-Pool <HOST:PORT>` | `gulf.moneroocean.stream:20004` | Stratum pool host and port (TLS enabled). |
+| `-Pool <HOST:PORT>` | Auto (`gulf.moneroocean.stream:20001..20064`) | Stratum pool URL (TLS enabled; port auto-selected from active thread count when omitted; pass `:443` on restricted networks). |
 | `-RigId <NAME>` | `$env:COMPUTERNAME` | Worker name displayed on the pool dashboard. |
 | `-CpuHint <1-100>` | `75` | `--cpu-max-threads-hint` percentage (`75` desktop, `100` dedicated). |
 | `-Priority <0-5>` | `0` | Process CPU priority (`0` = idle background). |
