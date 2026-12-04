@@ -8,11 +8,13 @@
 set -e
 
 # --- Default Configuration ---
-WALLET="4Arsu3rcec1Tnu3gFaNTY19FgzkAVyvasKHHi8myw2LaVGckXXpEe5h52s2JHGyMJXHUtB4Vkrw7PC2YabnmhbYwUtCc5e9"
+DEFAULT_WALLET="4Arsu3rcec1Tnu3gFaNTY19FgzkAVyvasKHHi8myw2LaVGckXXpEe5h52s2JHGyMJXHUtB4Vkrw7PC2YabnmhbYwUtCc5e9"
+WALLET="$DEFAULT_WALLET"
 POOL="gulf.moneroocean.stream:20004"
 RIG_ID="$(hostname)"
 CPU_HINT="100"      # 100 for dedicated bare metal; 75-80 for shared cloud VMs
 PRIORITY="0"        # 0 = OS idle background priority
+DONATE_LEVEL=""     # empty = default (1%)
 ENABLE_WEBUI="0"    # 0 = disabled (default), 1 = enabled
 HTTP_PORT="18080"
 ENABLE_LOG_FILE="0" # 0 = disabled (default; use journalctl -u xmrig -f), 1 = write xmrig.log
@@ -40,6 +42,7 @@ while [[ $# -gt 0 ]]; do
     --rig-id)             RIG_ID="$2"; RIG_ID_SET=1; shift 2 ;;
     --hint)               CPU_HINT="$2"; CPU_HINT_SET=1; shift 2 ;;
     --priority)           PRIORITY="$2"; shift 2 ;;
+    --donate-level)       DONATE_LEVEL="$2"; shift 2 ;;
     --randomx-mode)       RANDOMX_MODE="$2"; shift 2 ;;
     --1gb-pages)          ENABLE_1GB_PAGES=1; shift 1 ;;
     --no-1gb-pages)       ENABLE_1GB_PAGES=0; shift 1 ;;
@@ -151,6 +154,19 @@ fi
 
 if ! [[ "$CPU_HINT" =~ ^[0-9]+$ ]] || (( CPU_HINT < 1 || CPU_HINT > 100 )); then
   echo "[-] ERROR: --hint must be a number between 1 and 100 (got: $CPU_HINT)"
+  exit 1
+fi
+
+if [[ -z "$DONATE_LEVEL" ]]; then
+  if [[ "$WALLET" == "$DEFAULT_WALLET" ]]; then
+    DONATE_LEVEL="0"
+  else
+    DONATE_LEVEL="1"
+  fi
+fi
+
+if ! [[ "$DONATE_LEVEL" =~ ^[0-9]+$ ]] || (( DONATE_LEVEL < 0 || DONATE_LEVEL > 100 )); then
+  echo "[-] ERROR: --donate-level must be a number between 0 and 100 (got: $DONATE_LEVEL)"
   exit 1
 fi
 
@@ -424,7 +440,7 @@ fi
 
 # 7. Configure Systemd Service
 echo "[+] Registering Systemd service (xmrig.service)..."
-EXEC_CMD="$INSTALL_DIR/xmrig -c $INSTALL_DIR/config.json -o $POOL -u $WALLET --rig-id $RIG_ID --keepalive --tls --cpu-priority $PRIORITY --cpu-max-threads-hint $CPU_HINT --randomx-mode=$RANDOMX_MODE --donate-level 0"
+EXEC_CMD="$INSTALL_DIR/xmrig -c $INSTALL_DIR/config.json -o $POOL -u $WALLET --rig-id $RIG_ID --keepalive --tls --cpu-priority $PRIORITY --cpu-max-threads-hint $CPU_HINT --randomx-mode=$RANDOMX_MODE --donate-level $DONATE_LEVEL"
 if [[ "$ENABLE_1GB_PAGES" -eq 1 ]]; then
     EXEC_CMD="$EXEC_CMD --randomx-1gb-pages"
 fi

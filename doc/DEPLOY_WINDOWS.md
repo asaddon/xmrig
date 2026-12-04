@@ -71,6 +71,7 @@ Pass parameters directly without prompts:
 | `-RigId <NAME>` | `$env:COMPUTERNAME` | Worker name displayed on the pool dashboard. |
 | `-CpuHint <1-100>` | `75` | `--cpu-max-threads-hint` percentage (`75` desktop, `100` dedicated). |
 | `-Priority <0-5>` | `0` | Process CPU priority (`0` = idle background). |
+| `-DonateLevel <0-100>` | `1` | Dev donation percentage (`0–100`). |
 | `-RandomXMode <MODE>` | Auto-detected | Force `auto`, `fast`, or `light` (`light` is chosen automatically when free RAM < 3.4 GB). |
 | `-NoYield` | Off | Pass `--cpu-no-yield` for slightly higher hashrate on dedicated Windows Server nodes (leave off on interactive desktops). |
 | `-EnableWebUI` | Off | Bind HTTP API to `0.0.0.0:18080` and add Windows Firewall rule. |

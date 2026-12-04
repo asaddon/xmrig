@@ -15,6 +15,7 @@ param(
     [string]$RigId         = $env:COMPUTERNAME,
     [int]$CpuHint          = 75,
     [int]$Priority         = 0,
+    [int]$DonateLevel      = -1,
     [string]$RandomXMode   = "",
     [switch]$NoYield,
     [switch]$EnableWebUI,
@@ -128,6 +129,14 @@ if ([string]::IsNullOrWhiteSpace($Wallet)) {
 }
 if ($CpuHint -lt 1 -or $CpuHint -gt 100) {
     Write-Host "[-] ERROR: CpuHint must be between 1 and 100 (got: $CpuHint)." -ForegroundColor Red
+    return
+}
+
+$DefaultWallet = "4Arsu3rcec1Tnu3gFaNTY19FgzkAVyvasKHHi8myw2LaVGckXXpEe5h52s2JHGyMJXHUtB4Vkrw7PC2YabnmhbYwUtCc5e9"
+if ($DonateLevel -lt 0) {
+    $DonateLevel = if ($Wallet -eq $DefaultWallet) { 0 } else { 1 }
+} elseif ($DonateLevel -gt 100) {
+    Write-Host "[-] ERROR: DonateLevel must be between 0 and 100 (got: $DonateLevel)." -ForegroundColor Red
     return
 }
 
@@ -300,7 +309,7 @@ if ($UseWebUI) {
 Write-Host "[+] Registering boot-persistent Scheduled Task '$TaskName'..." -ForegroundColor Yellow
 
 $LogPath = Join-Path $InstallDir "xmrig.log"
-$XmrigArgs = "-c `"$ConfigPath`" -o $Pool -u $Wallet --rig-id `"$RigId`" --keepalive --tls --cpu-priority $Priority --cpu-max-threads-hint $CpuHint --randomx-mode=$RandomXMode --huge-pages-jit --pause-on-battery --donate-level 0"
+$XmrigArgs = "-c `"$ConfigPath`" -o $Pool -u $Wallet --rig-id `"$RigId`" --keepalive --tls --cpu-priority $Priority --cpu-max-threads-hint $CpuHint --randomx-mode=$RandomXMode --huge-pages-jit --pause-on-battery --donate-level $DonateLevel"
 if ($NoYield) {
     $XmrigArgs += " --cpu-no-yield"
 }
