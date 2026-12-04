@@ -1,3 +1,42 @@
+# v6.27.2
+
+## Algorithm & SIMD Performance
+- **Flex (`flex/kcn`) 8-way batched hashing (`flex_hash_octa`) & zero-allocation refactor:**
+  - Replaced per-hash `std::vector<bool>` heap allocations with `uint16_t` bitmasks, unified stack-allocated `FlexHashCtx`, and cached `CnHash::fn` dispatch.
+  - Added 64-byte `Finalizer::Flex` stride support to `AV_DOUBLE` and `AV_QUAD` CryptoNight kernels on x86-64 and ARM64 (`CryptoNight_x86.h`, `CryptoNight_arm.h`, `CnHash.cpp`).
+  - Bucketed 8 nonces by CryptoNight stage inside `flex_hash_octa` and enabled intensity `8` across x86-64, ARM64, and RISC-V (`Algorithm.h`, `CpuWorker.cpp`, `HwlocCpuInfo.cpp`, `BasicCpuInfo.cpp`, `BasicCpuInfo_arm.cpp`).
+- **GhostRider & Flex x86-64 SIMD `sph_*` kernels:**
+  - Added runtime-dispatched (`AES-NI` + `SSE4.1`) kernels in `src/crypto/ghostrider/sph_simd_x86.c`: `xmrig_echo512_aesni` (~10.5x), `xmrig_shavite512_aesni` (~3.2x), `xmrig_luffa512_sse2` (~2.0x), and `xmrig_cubehash512_sse2` (~1.2x).
+  - Promoted `sph_hamsi.c`, `sph_jh.c` (`-fno-tree-vrp`), and `sph_luffa.c` to `-O3` while preserving `-Os` where smaller code outperforms `-O3`.
+- **RandomX VAES-256:**
+  - Added AVX2 + VAES 256-bit `fillAes1Rx4`, `fillAes4Rx4`, and `hashAes1Rx4` (`aes_hash_vaes256.cpp`), automatically dispatched on all hardware-AES VAES CPUs (AMD Zen 3/4, Intel Ice Lake / Alder Lake / Raptor Lake / Sapphire Rapids+) while keeping Zen 5 on VAES-512.
+- **Panthera (`panthera`) optimizations:**
+  - Replaced reference Keccak with unrolled 64-bit `KeccakP-1600-opt64.c` (~1.18x faster).
+  - Added ARM64 NEON SIMD `salsa20` and `pwxform` loops plus software prefetching in `yespower-opt.c`.
+
+## Memory, OS & Build Enhancements
+- **Fixed Linux `--huge-pages-jit` (`VirtualMemory_unix.cpp`):** Added missing `MAP_HUGETLB`, fixed `MAP_FAILED` fallback check, and tracked huge-page-aligned lengths for `mprotect`/`munmap` — enabling true 2 MB huge-page RandomX JIT (`+JIT`) on Linux x86-64 and ARM64.
+- **Apple Silicon M4+ Pro/Max/Ultra support (`cmake/cpu.cmake`):** Fixed ARMv9 brand-string regex so `Apple M4 Pro/Max/Ultra` and future `M5+` chips automatically enable ARMv9 optimization flags.
+- **LTO & custom microarchitecture builds (`CMakeLists.txt`, `cmake/flags.cmake`):** Added `WITH_LTO` (enabled by default on Clang/AppleClang and MSVC `/LTCG`; disabled by default on GCC to avoid `-Ofast` CryptoNight miscompilation) and opt-in `-DXMRIG_ARCH=<arch>` (e.g., `native`, `x86-64-v3`).
+- **Dynamic release versioning (`src/version.h`, `CMakeLists.txt`):** Added `-DXMRIG_VERSION` and automatic exact Git tag detection so `* ABOUT`, `--version`, Stratum user-agent (`XMRig/6.27.2-mo`), and Windows `.exe` properties stay in sync with release tags automatically.
+
+## Packaging, Deployment Scripts & Docker
+- **New Static Linux ARM64 (`lin-arm64`) release artifact:** Added `ubuntu-arm64` static musl build (`xmrig-v6.27.2-lin-arm64.tar.gz`) in CI, running natively across Ubuntu, Debian, Oracle Linux, Rocky/Alma, Amazon Linux, Raspberry Pi OS, and Alpine with zero shared-library dependencies.
+- **Linux 1-line installer (`doc/deploy-linux.sh`):**
+  - Added native `aarch64`/`arm64` support (`lin-arm64`), `lin`-first download with `--version` compatibility fallback to `lin-compat` on `x86_64`, and x86-only MSR configuration.
+  - Added NUMA-scaled 2 MB Huge Pages, automatic `--randomx-1gb-pages`, `--huge-pages-jit`, `--cpu-no-yield`, `--randomx-cache-qos`, and 1 GB huge-page cleanup on `--uninstall`.
+- **Windows 1-line installer (`doc/deploy-windows.ps1`):**
+  - Added `--huge-pages-jit`, optional `-NoYield`, fixed PowerShell `${HttpPort}?` prompt formatting, and documented first-boot `SeLockMemoryPrivilege` activation.
+- **Shared installer improvements (Linux & Windows):**
+  - Seed persistent `config.json` with `{"cpu":{"memory-pool":true}}` across MoneroOcean algorithm switches.
+  - Auto-select MoneroOcean TLS port (`gulf.moneroocean.stream:20001..20064`) from active thread count when `--pool` / `-Pool` is not explicitly specified.
+  - Disable unbounded `xmrig.log` disk writes by default (opt-in via `--log-file` / `-EnableLogFile`, auto-clearing previously saved `log-file` on upgrades).
+- **Docker (`Dockerfile`, `docker-entrypoint.sh`, `docker-compose.yml`):** Trimmed GPU backends (`-DWITH_OPENCL=OFF -DWITH_CUDA=OFF`), seeded `memory-pool: true`, added `--keepalive` and auto `--tls` / `POOL_TLS`, and documented MSR + `memlock` configuration.
+
+## Testing & Verification
+- Added `flex_hash_octa` 8-lane parity tests, differential checks across 9 lengths for all 4 x86 SIMD `sph_*` kernels, VAES-256 coverage, `Assembly::AUTO` CryptoNight coverage, and LTO-matched `hash-tests` builds in `tests/hash`.
+- Verified across all 5 CI platforms (Ubuntu x64/ARM64, macOS Intel/ARM64, Windows x64) and live MoneroOcean pool share acceptance on Linux x64, Linux ARM64, and Windows x64.
+
 # v6.27.0
 - [#3805](https://github.com/xmrig/xmrig/pull/3805) ARM64 JIT: optimized Group E register conversion.
 - [#3807](https://github.com/xmrig/xmrig/pull/3807) Updated FCMP++ block template layout.
