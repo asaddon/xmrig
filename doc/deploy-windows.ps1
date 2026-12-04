@@ -309,7 +309,7 @@ if ($UseWebUI) {
 Write-Host "[+] Registering boot-persistent Scheduled Task '$TaskName'..." -ForegroundColor Yellow
 
 $LogPath = Join-Path $InstallDir "xmrig.log"
-$XmrigArgs = "-c `"$ConfigPath`" -o $Pool -u $Wallet --rig-id `"$RigId`" --keepalive --tls --cpu-priority $Priority --cpu-max-threads-hint $CpuHint --randomx-mode=$RandomXMode --huge-pages-jit --pause-on-battery --donate-level $DonateLevel"
+$XmrigArgs = "-c `"$ConfigPath`" -o $Pool -u $Wallet --rig-id `"$RigId`" --keepalive --tls --cpu-priority $Priority --cpu-max-threads-hint $CpuHint --cpu-memory-pool=-1 --randomx-mode=$RandomXMode --huge-pages-jit --pause-on-battery --donate-level $DonateLevel"
 if ($NoYield) {
     $XmrigArgs += " --cpu-no-yield"
 }

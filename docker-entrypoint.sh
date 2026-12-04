@@ -37,6 +37,11 @@ if [ -n "$POOL_URL" ] && [ -n "$WALLET_ADDRESS" ]; then
         ARGS="-c ${CONFIG_FILE}"
     fi
     ARGS="${ARGS} -o ${POOL_URL} -u ${WALLET_ADDRESS} -p ${POOL_PASS:-${PASSWORD:-x}} --keepalive --donate-level ${DONATE_LEVEL:-1} --http-host 0.0.0.0 --http-port ${HTTP_PORT:-18080}"
+    case " ${EXTRA_ARGS} " in
+        *" --cpu-memory-pool "*) ;;
+        *" --cpu-memory-pool="*) ;;
+        *) ARGS="${ARGS} --cpu-memory-pool=-1" ;;
+    esac
     # Enable TLS when POOL_TLS is true, or auto-enable on MoneroOcean TLS port 20004 / stratum+ssl://
     ENABLE_TLS=0
     case "${POOL_TLS}" in

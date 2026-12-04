@@ -553,7 +553,7 @@ fi
 
 # 7. Configure Systemd Service
 echo "[+] Registering Systemd service (xmrig.service)..."
-EXEC_CMD="$INSTALL_DIR/xmrig -c $INSTALL_DIR/config.json -o $POOL -u $WALLET --rig-id $RIG_ID --keepalive --tls --cpu-priority $PRIORITY --cpu-max-threads-hint $CPU_HINT --randomx-mode=$RANDOMX_MODE --donate-level $DONATE_LEVEL"
+EXEC_CMD="$INSTALL_DIR/xmrig -c $INSTALL_DIR/config.json -o $POOL -u $WALLET --rig-id $RIG_ID --keepalive --tls --cpu-priority $PRIORITY --cpu-max-threads-hint $CPU_HINT --cpu-memory-pool=-1 --randomx-mode=$RANDOMX_MODE --donate-level $DONATE_LEVEL"
 if [[ "$ENABLE_1GB_PAGES" -eq 1 ]]; then
     EXEC_CMD="$EXEC_CMD --randomx-1gb-pages"
 fi
