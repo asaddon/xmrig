@@ -8,20 +8,32 @@
 #ifndef XMRIG_VERSION_H
 #define XMRIG_VERSION_H
 
+#ifdef XMRIG_VERSION_OVERRIDE
+#   include "version_override.h"
+#endif
+
 #define APP_ID        "xmrig"
 #define APP_NAME      "XMRig"
 #define APP_DESC      "XMRig miner"
 // MoneroOcean: mark this runtime fork build distinctly from upstream XMRig.
-#define APP_VERSION   "6.27.0-mo1"
+#ifndef APP_VERSION
+#   define APP_VERSION   "6.27.0-mo1"
+#endif
 // End MoneroOcean
 #define APP_DOMAIN    "xmrig.com"
 #define APP_SITE      "www.xmrig.com"
 #define APP_COPYRIGHT "Copyright (C) 2016-2026 xmrig.com"
 #define APP_KIND      "miner"
 
-#define APP_VER_MAJOR  6
-#define APP_VER_MINOR  27
-#define APP_VER_PATCH  0
+#ifndef APP_VER_MAJOR
+#   define APP_VER_MAJOR  6
+#endif
+#ifndef APP_VER_MINOR
+#   define APP_VER_MINOR  27
+#endif
+#ifndef APP_VER_PATCH
+#   define APP_VER_PATCH  0
+#endif
 
 #ifdef _MSC_VER
 #   if (_MSC_VER >= 1950)

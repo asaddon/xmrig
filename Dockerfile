@@ -18,6 +18,7 @@ COPY . .
 ARG DONATE_LEVEL=1
 ARG WITH_LTO=OFF
 ARG XMRIG_ARCH=""
+ARG XMRIG_VERSION=""
 
 RUN cmake -Bbuild \
     -DCMAKE_BUILD_TYPE=Release \
@@ -27,6 +28,7 @@ RUN cmake -Bbuild \
     -DWITH_CUDA=OFF \
     -DWITH_LTO=${WITH_LTO} \
     -DXMRIG_ARCH=${XMRIG_ARCH} \
+    -DXMRIG_VERSION=${XMRIG_VERSION} \
     -DDONATE_LEVEL=${DONATE_LEVEL} \
     && cmake --build build -- -j$(nproc)
 

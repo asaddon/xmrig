@@ -54,7 +54,7 @@ jobs:
         run: git clone --depth 1 https://github.com/xmrig/xmrig-deps.git
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DXMRIG_DEPS="$PWD/xmrig-deps/gcc/x64"
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DXMRIG_VERSION="${VERSION}" -DXMRIG_DEPS="$PWD/xmrig-deps/gcc/x64"
 
       - name: Build
         run: cmake --build build --parallel 2
@@ -99,7 +99,7 @@ jobs:
             libuv1-dev
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DXMRIG_VERSION="${VERSION}"
 
       - name: Build
         run: cmake --build build --parallel "$(nproc)"
@@ -177,6 +177,7 @@ jobs:
             -DBUILD_STATIC=ON \
             -DWITH_OPENCL=OFF \
             -DWITH_CUDA=OFF \
+            -DXMRIG_VERSION="${VERSION}" \
             -DUV_LIBRARY=/usr/lib/libuv.a \
             -DHWLOC_INCLUDE_DIR="/tmp/hwloc-${HWLOC_VERSION}/include" \
             -DHWLOC_LIBRARY="/tmp/hwloc-${HWLOC_VERSION}/hwloc/.libs/libhwloc.a"
@@ -267,6 +268,7 @@ jobs:
           OPENSSL_ROOT="$(brew --prefix openssl@3)"
           cmake -S . -B build \
             -DCMAKE_BUILD_TYPE=Release \
+            -DXMRIG_VERSION="${VERSION}" \
             -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT" \
             -DHWLOC_INCLUDE_DIR="$PWD/hwloc-2.12.1/include" \
             -DHWLOC_LIBRARY="$PWD/hwloc-2.12.1/hwloc/.libs/libhwloc.a"
@@ -339,7 +341,7 @@ jobs:
           tar -xzf /tmp/xmrig-docker/source.tar.gz -C /tmp/xmrig
           cd /tmp/xmrig
           (cd scripts && UV_VERSION=1.44.2 ./build.uv.sh && ./build.hwloc1.sh && ./build.openssl.sh)
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DWITH_LTO=OFF -DXMRIG_DEPS=scripts/deps
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DWITH_LTO=OFF -DXMRIG_VERSION="${VERSION}" -DXMRIG_DEPS=scripts/deps
           cmake --build build --parallel "${JOBS}"
           cmake -S tests/hash -B build/hash-tests -DCMAKE_BUILD_TYPE=Release
           cmake --build build/hash-tests --target hash-tests --parallel "${JOBS}"
