@@ -20,6 +20,7 @@ param(
     [switch]$EnableWebUI,
     [switch]$DisableWebUI,
     [int]$HttpPort         = 18080,
+    [switch]$EnableLogFile,
     [string]$InstallDir    = "C:\MoneroOcean",
     [string]$TaskName      = "XMRigMiner",
     [string]$Version       = "latest",
@@ -112,7 +113,7 @@ if (-not $NonInteractive) {
     }
 
     if (-not $WebUISet) {
-        $InputWebUI = Read-Host "Enable Web UI / HTTP API on port $HttpPort? (y/N) [default: N]"
+        $InputWebUI = Read-Host "Enable Web UI / HTTP API on port ${HttpPort}? (y/N) [default: N]"
         if ($InputWebUI -match '^(y|yes)$') {
             $UseWebUI = $true
         } else {
@@ -251,11 +252,18 @@ finally {
 $ConfigPath = Join-Path $InstallDir "config.json"
 if (-not (Test-Path $ConfigPath) -or ((Get-Item $ConfigPath).Length -eq 0)) {
     Set-Content -Path $ConfigPath -Value '{"cpu":{"memory-pool":true}}' -Encoding ASCII -Force
-} elseif (-not $UseWebUI) {
-    # Ensure previously saved http.enabled=true is disabled when Web UI is off
+} else {
     try {
         $RawJson = Get-Content -Path $ConfigPath -Raw
-        $UpdatedJson = [regex]::Replace($RawJson, '("http"\s*:\s*\{[^}]*?"enabled"\s*:\s*)true', '${1}false')
+        $UpdatedJson = $RawJson
+        if (-not $UseWebUI) {
+            # Ensure previously saved http.enabled=true is disabled when Web UI is off
+            $UpdatedJson = [regex]::Replace($UpdatedJson, '("http"\s*:\s*\{[^}]*?"enabled"\s*:\s*)true', '${1}false')
+        }
+        if (-not $EnableLogFile) {
+            # Ensure previously saved log-file is cleared when file logging is off
+            $UpdatedJson = [regex]::Replace($UpdatedJson, '("log-file"\s*:\s*)"[^"]*"', '${1}null')
+        }
         if ($UpdatedJson -ne $RawJson) {
             Set-Content -Path $ConfigPath -Value $UpdatedJson -Encoding ASCII -Force
         }
@@ -285,7 +293,9 @@ if ($NoYield) {
 if ($UseWebUI) {
     $XmrigArgs += " --http-host 0.0.0.0 --http-port $HttpPort"
 }
-$XmrigArgs += " --log-file `"$LogPath`""
+if ($EnableLogFile) {
+    $XmrigArgs += " --log-file `"$LogPath`""
+}
 
 $Action    = New-ScheduledTaskAction -Execute (Join-Path $InstallDir "xmrig.exe") -Argument $XmrigArgs -WorkingDirectory $InstallDir
 $TriggerBoot = New-ScheduledTaskTrigger -AtStartup
@@ -314,8 +324,12 @@ if (-not $LocalIP) { $LocalIP = "localhost" }
 
 Write-Host "============================================================" -ForegroundColor Green
 Write-Host "[+] Deployment Complete! Scheduled Task '$TaskName' is running." -ForegroundColor Green
-Write-Host "[+] View logs: Get-Content `"$LogPath`" -Tail 30 -Wait" -ForegroundColor Green
-Write-Host "[+] Note     : If xmrig.log shows 'huge pages 0%' on a brand-new install, reboot once to activate SeLockMemoryPrivilege." -ForegroundColor DarkGray
+if ($EnableLogFile) {
+    Write-Host "[+] View logs: Get-Content `"$LogPath`" -Tail 30 -Wait" -ForegroundColor Green
+} else {
+    Write-Host "[+] Log file : Disabled (re-run with -EnableLogFile to write $LogPath)" -ForegroundColor Green
+}
+Write-Host "[+] Note     : On a brand-new Windows install, reboot once to activate SeLockMemoryPrivilege for 100% Huge Pages." -ForegroundColor DarkGray
 if ($UseWebUI) {
     Write-Host "[+] Web GUI  : http://${LocalIP}:${HttpPort}" -ForegroundColor Green
 } else {

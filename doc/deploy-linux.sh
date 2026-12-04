@@ -15,6 +15,7 @@ CPU_HINT="100"      # 100 for dedicated bare metal; 75-80 for shared cloud VMs
 PRIORITY="0"        # 0 = OS idle background priority
 ENABLE_WEBUI="0"    # 0 = disabled (default), 1 = enabled
 HTTP_PORT="18080"
+ENABLE_LOG_FILE="0" # 0 = disabled (default; use journalctl -u xmrig -f), 1 = write xmrig.log
 RANDOMX_MODE=""          # empty = auto-select based on available RAM (auto vs light)
 ENABLE_1GB_PAGES="auto"  # auto = enable on pdpe1gb CPUs with >= 6 GB/NUMA node free
 ENABLE_HUGEPAGES_JIT="auto" # auto = enable when huge pages are available in fast/auto mode
@@ -50,6 +51,8 @@ while [[ $# -gt 0 ]]; do
     --webui|--enable-webui)    ENABLE_WEBUI=1; WEBUI_SET=1; shift 1 ;;
     --no-webui|--disable-webui) ENABLE_WEBUI=0; WEBUI_SET=1; shift 1 ;;
     --http-port)          HTTP_PORT="$2"; ENABLE_WEBUI=1; WEBUI_SET=1; shift 2 ;;
+    --log-file|--enable-log-file) ENABLE_LOG_FILE=1; shift 1 ;;
+    --no-log-file)        ENABLE_LOG_FILE=0; shift 1 ;;
     --version)            XMRIG_VERSION="$2"; shift 2 ;;
     --uninstall)          UNINSTALL=1; shift 1 ;;
     -y|--non-interactive) NON_INTERACTIVE=1; shift 1 ;;
@@ -384,9 +387,15 @@ rm -rf "$TMP_TAR" "$TMP_EXTRACT"
 # and enables persistent huge-page scratchpad pooling across MoneroOcean algo switches
 if [[ ! -s "$INSTALL_DIR/config.json" ]]; then
     echo '{"cpu":{"memory-pool":true}}' > "$INSTALL_DIR/config.json"
-elif [[ "$ENABLE_WEBUI" -eq 0 ]]; then
-    # Ensure previously saved http.enabled=true is disabled when Web UI is off
-    sed -i '/"http": {/,/}/ s/"enabled": true/"enabled": false/' "$INSTALL_DIR/config.json" 2>/dev/null || true
+else
+    if [[ "$ENABLE_WEBUI" -eq 0 ]]; then
+        # Ensure previously saved http.enabled=true is disabled when Web UI is off
+        sed -i '/"http": {/,/}/ s/"enabled": true/"enabled": false/' "$INSTALL_DIR/config.json" 2>/dev/null || true
+    fi
+    if [[ "$ENABLE_LOG_FILE" -eq 0 ]]; then
+        # Ensure previously saved log-file is cleared when file logging is off
+        sed -i 's/"log-file":[[:space:]]*"[^"]*"/"log-file": null/' "$INSTALL_DIR/config.json" 2>/dev/null || true
+    fi
 fi
 
 # 7. Configure Systemd Service
@@ -407,7 +416,9 @@ fi
 if [[ "$ENABLE_WEBUI" -eq 1 ]]; then
     EXEC_CMD="$EXEC_CMD --http-host 0.0.0.0 --http-port $HTTP_PORT"
 fi
-EXEC_CMD="$EXEC_CMD --log-file $INSTALL_DIR/xmrig.log"
+if [[ "$ENABLE_LOG_FILE" -eq 1 ]]; then
+    EXEC_CMD="$EXEC_CMD --log-file $INSTALL_DIR/xmrig.log"
+fi
 
 cat << EOF > /etc/systemd/system/xmrig.service
 [Unit]

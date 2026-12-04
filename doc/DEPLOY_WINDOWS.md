@@ -76,6 +76,7 @@ Pass parameters directly without prompts:
 | `-EnableWebUI` | Off | Bind HTTP API to `0.0.0.0:18080` and add Windows Firewall rule. |
 | `-DisableWebUI` | Off | Explicitly keep HTTP API disabled without prompting. |
 | `-HttpPort <PORT>` | `18080` | Custom HTTP API port (automatically enables Web UI). |
+| `-EnableLogFile` | Off | Write miner output to `C:\MoneroOcean\xmrig.log` (off by default to avoid continuous disk writes). |
 | `-InstallDir <PATH>` | `C:\MoneroOcean` | Local installation directory. |
 | `-TaskName <NAME>` | `XMRigMiner` | Windows Task Scheduler task name. |
 | `-Version <TAG>` | `latest` | Pin a specific release tag (e.g. `v6.27.1`) instead of latest. |
@@ -88,7 +89,7 @@ Pass parameters directly without prompts:
 
 Run these commands in an elevated PowerShell prompt:
 
-### Stream Live Miner Log
+### Stream Live Miner Log *(when deployed with `-EnableLogFile`)*
 ```powershell
 Get-Content "C:\MoneroOcean\xmrig.log" -Tail 30 -Wait
 ```
