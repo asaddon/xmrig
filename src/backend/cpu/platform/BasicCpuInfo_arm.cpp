@@ -52,10 +52,10 @@ const char *xmrig::BasicCpuInfo::backend() const
 xmrig::CpuThreads xmrig::BasicCpuInfo::threads(const Algorithm &algorithm, uint32_t) const
 {
 #   ifdef XMRIG_ALGO_GHOSTRIDER
-    // MoneroOcean: Flex/KCN shares GhostRider family detection but is single-hash.
+    // MoneroOcean: GhostRider and batched Flex/KCN both process 8 nonces per call.
     switch (algorithm.id()) {
         case Algorithm::GHOSTRIDER_RTM: return CpuThreads(threads(), 8);
-        case Algorithm::FLEX_KCN:       return CpuThreads(threads(), 1);
+        case Algorithm::FLEX_KCN:       return CpuThreads(threads(), 8);
     }
     // End MoneroOcean
 #   endif

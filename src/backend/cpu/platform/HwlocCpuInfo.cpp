@@ -260,8 +260,8 @@ xmrig::CpuThreads xmrig::HwlocCpuInfo::allThreads(const Algorithm &algorithm, ui
     CpuThreads threads;
     threads.reserve(m_threads);
 
-    // MoneroOcean: Flex/KCN is GhostRider family but remains single-hash intensity.
-    const uint32_t intensity = (algorithm.id() == Algorithm::GHOSTRIDER_RTM) ? 8 : 0;
+    // MoneroOcean: GhostRider and batched Flex/KCN both process 8 nonces per call.
+    const uint32_t intensity = (algorithm.id() == Algorithm::GHOSTRIDER_RTM || algorithm.id() == Algorithm::FLEX_KCN) ? 8 : 0;
     // End MoneroOcean
 
     for (const int32_t pu : m_units) {
