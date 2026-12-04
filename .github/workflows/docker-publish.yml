@@ -36,6 +36,33 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      - name: Resolve version and Docker Hub overview
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RAW_VER="${GITHUB_REF_NAME}"
+          else
+            RAW_VER="$(awk '/^# v[0-9]/{print $2; exit}' CHANGELOG.md)"
+          fi
+          DOCKER_VER="${RAW_VER#v}"
+          echo "xmrig_version=${RAW_VER}" >> "$GITHUB_OUTPUT"
+          echo "docker_version=${DOCKER_VER}" >> "$GITHUB_OUTPUT"
+
+          {
+            cat doc/DOCKER.md
+            echo ""
+            echo "---"
+            echo ""
+            echo "## Latest Release (${RAW_VER})"
+            echo ""
+            awk -v tag="# ${RAW_VER}" '
+              $0 == tag { found=1; next }
+              found && /^# / { exit }
+              found { print }
+            ' CHANGELOG.md
+          } > /tmp/dockerhub-readme.md
+          wc -c /tmp/dockerhub-readme.md
+
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -44,9 +71,8 @@ jobs:
             asaddon/xmrig-mo
             asaddon/xmrig-moneroocean
           tags: |
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/master' }}
-            type=ref,event=tag
-            type=sha,format=short
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=${{ steps.ver.outputs.docker_version }},enable=${{ steps.ver.outputs.docker_version != '' }}
 
       - name: Build and Push Docker image
         uses: docker/build-push-action@v6
@@ -55,8 +81,26 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: |
-            XMRIG_VERSION=${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+            XMRIG_VERSION=${{ steps.ver.outputs.xmrig_version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Update Docker Hub Overview (asaddon/xmrig-mo)
+        uses: peter-evans/dockerhub-description@v4
+        continue-on-error: true
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: asaddon/xmrig-mo
+          readme-filepath: /tmp/dockerhub-readme.md
+
+      - name: Update Docker Hub Overview (asaddon/xmrig-moneroocean)
+        uses: peter-evans/dockerhub-description@v4
+        continue-on-error: true
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: asaddon/xmrig-moneroocean
+          readme-filepath: /tmp/dockerhub-readme.md
