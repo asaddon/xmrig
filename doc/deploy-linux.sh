@@ -279,14 +279,18 @@ if [[ "$CACHE_QOS" == "auto" ]]; then
     fi
 fi
 
-# 4. Configure MSR Kernel Module (Permanent & Immediate)
-echo "[+] Configuring MSR driver with allow_writes=on..."
-modprobe msr allow_writes=on >/dev/null 2>&1 || true
-cat << 'EOF' > /etc/modules-load.d/msr.conf
+ARCH=$(uname -m)
+
+# 4. Configure MSR Kernel Module (x86_64 only; Permanent & Immediate)
+if [[ "$ARCH" == "x86_64" ]]; then
+    echo "[+] Configuring MSR driver with allow_writes=on..."
+    modprobe msr allow_writes=on >/dev/null 2>&1 || true
+    cat << 'EOF' > /etc/modules-load.d/msr.conf
 msr
 EOF
-if ! grep -qxF "options msr allow_writes=on" /etc/modprobe.d/msr.conf 2>/dev/null; then
-    echo "options msr allow_writes=on" >> /etc/modprobe.d/msr.conf
+    if ! grep -qxF "options msr allow_writes=on" /etc/modprobe.d/msr.conf 2>/dev/null; then
+        echo "options msr allow_writes=on" >> /etc/modprobe.d/msr.conf
+    fi
 fi
 
 # 5. Configure Unlimited Memory Locking
@@ -299,12 +303,6 @@ EOF
 
 # 6. Detect Architecture & Download Binary
 mkdir -p "$INSTALL_DIR"
-ARCH=$(uname -m)
-if [[ "$ARCH" != "x86_64" ]]; then
-    echo "[-] Unsupported architecture for prebuilt binary: $ARCH (only x86_64 is currently packaged)."
-    echo "[-] For ARM64 servers, use the multi-arch Docker image: asaddon/xmrig-mo:latest"
-    exit 1
-fi
 
 # Auto-detect latest release tag from GitHub if --version was not explicitly specified
 if [[ "$XMRIG_VERSION" == "latest" ]]; then
@@ -313,18 +311,35 @@ if [[ "$XMRIG_VERSION" == "latest" ]]; then
     XMRIG_VERSION="${LATEST_TAG:-v6.27.1}"
 fi
 
+case "$ARCH" in
+    x86_64)
+        # Prefer modern GCC 13 + hwloc 2.x build ('lin'); automatically fall back to glibc-2.12
+        # static-deps build ('lin-compat') if the host has older glibc or missing shared libs
+        DOWNLOAD_URLS=(
+            "https://github.com/asaddon/xmrig/releases/download/${XMRIG_VERSION}/xmrig-${XMRIG_VERSION}-lin.tar.gz"
+            "https://github.com/asaddon/xmrig/releases/download/${XMRIG_VERSION}/xmrig-${XMRIG_VERSION}-lin-compat.tar.gz"
+            "https://raw.githubusercontent.com/MoneroOcean/xmrig_setup/master/xmrig.tar.gz"
+        )
+        ;;
+    aarch64|arm64)
+        # Static Linux ARM64 release build (runs across Ubuntu, Debian, Oracle Linux, Rocky, Alpine, etc.)
+        DOWNLOAD_URLS=(
+            "https://github.com/asaddon/xmrig/releases/download/${XMRIG_VERSION}/xmrig-${XMRIG_VERSION}-lin-arm64.tar.gz"
+        )
+        ;;
+    *)
+        echo "[-] Unsupported architecture for prebuilt binary: $ARCH (supported: x86_64, aarch64)."
+        exit 1
+        ;;
+esac
+
 TMP_TAR="/tmp/xmrig-${XMRIG_VERSION}.tar.gz"
 TMP_EXTRACT="/tmp/xmrig-extract-$$"
 rm -rf "$TMP_TAR" "$TMP_EXTRACT"
 
-# Prefer modern GCC 13 + hwloc 2.x build ('lin'); automatically fall back to glibc-2.12
-# static-deps build ('lin-compat') if the host has older glibc or missing shared libs
 DOWNLOADED=0
 XMRIG_BIN=""
-for URL in \
-    "https://github.com/asaddon/xmrig/releases/download/${XMRIG_VERSION}/xmrig-${XMRIG_VERSION}-lin.tar.gz" \
-    "https://github.com/asaddon/xmrig/releases/download/${XMRIG_VERSION}/xmrig-${XMRIG_VERSION}-lin-compat.tar.gz" \
-    "https://raw.githubusercontent.com/MoneroOcean/xmrig_setup/master/xmrig.tar.gz"
+for URL in "${DOWNLOAD_URLS[@]}"
 do
     echo "[+] Downloading: $URL"
     rm -rf "$TMP_TAR" "$TMP_EXTRACT"

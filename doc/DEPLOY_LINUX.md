@@ -48,7 +48,7 @@ This setup runs as a native **`systemd` service**, auto-scales **Huge Pages** to
 * **Smart Yield & L3 Cache QoS:** Automatically enables **`--cpu-no-yield`** at 100% hint (avoiding per-hash `sched_yield()` overhead while `CPUSchedulingPolicy=idle` still yields to host workloads), and enables **`--randomx-cache-qos`** when `--hint < 100` on Intel CPUs supporting `cat_l3`.
 * **MSR Hardware Tweaks:** Loads the `msr` kernel module with `allow_writes=on` and persists it across reboots in `/etc/modules-load.d/msr.conf` (adds ~10–15% hashrate on Ryzen and Intel, while safely skipping on VMs without MSR access).
 * **Memory Lock Permissions:** Automatically configures unlimited memory locking (`memlock unlimited`) in `/etc/security/limits.d/99-xmrig.conf`.
-* **Auto-Latest Release (`lin` First, `lin-compat` Fallback):** Queries GitHub's latest release API, tries the modern GCC 13 + hwloc 2.x `lin` binary first (verified via `xmrig --version`), and seamlessly falls back to `lin-compat` (glibc 2.12 static deps) on older distros.
+* **Auto-Latest Release (`x86_64` & `ARM64`):** Queries GitHub's latest release API. On `x86_64`, tries the modern GCC 13 + hwloc 2.x `lin` binary first (verified via `xmrig --version`) and seamlessly falls back to `lin-compat` (glibc 2.12 static deps) on older distros. On `aarch64`/`arm64` (Oracle Ampere, AWS Graviton, Hetzner CAX, Raspberry Pi), downloads the self-contained static `lin-arm64` binary.
 * **Persistent Benchmark Calibration & Memory Pool:** Auto-seeds `/opt/xmrig/config.json` with `{"cpu":{"memory-pool":true}}` and passes `-c /opt/xmrig/config.json` first, so `algo-perf` calibration is saved once and persistent huge-page scratchpad pooling stays active across MoneroOcean algo switches.
 * **Interactive Runtime Prompts (`curl | bash` Safe):** Prompts via `/dev/tty` for **Wallet Address**, **Rig Name** (defaults to `$(hostname)`), **CPU Hint** (1–100%), and **Web UI** toggle — or skips prompts automatically when flags or `--non-interactive` are passed.
 * **Optional HTTP API & Firewall (Off by Default):** Disabled by default for security on cloud/public servers. Pass `--webui` (or answer `y` at the prompt) to bind `0.0.0.0:18080` and automatically open the port on **UFW** or **Firewalld** for [workers.xmrig.info](https://workers.xmrig.info/).
@@ -391,14 +391,18 @@ if [[ "$CACHE_QOS" == "auto" ]]; then
     fi
 fi
 
-# 4. Configure MSR Kernel Module (Permanent & Immediate)
-echo "[+] Configuring MSR driver with allow_writes=on..."
-modprobe msr allow_writes=on >/dev/null 2>&1 || true
-cat << 'EOF' > /etc/modules-load.d/msr.conf
+ARCH=$(uname -m)
+
+# 4. Configure MSR Kernel Module (x86_64 only; Permanent & Immediate)
+if [[ "$ARCH" == "x86_64" ]]; then
+    echo "[+] Configuring MSR driver with allow_writes=on..."
+    modprobe msr allow_writes=on >/dev/null 2>&1 || true
+    cat << 'EOF' > /etc/modules-load.d/msr.conf
 msr
 EOF
-if ! grep -qxF "options msr allow_writes=on" /etc/modprobe.d/msr.conf 2>/dev/null; then
-    echo "options msr allow_writes=on" >> /etc/modprobe.d/msr.conf
+    if ! grep -qxF "options msr allow_writes=on" /etc/modprobe.d/msr.conf 2>/dev/null; then
+        echo "options msr allow_writes=on" >> /etc/modprobe.d/msr.conf
+    fi
 fi
 
 # 5. Configure Unlimited Memory Locking
@@ -411,12 +415,6 @@ EOF
 
 # 6. Detect Architecture & Download Binary
 mkdir -p "$INSTALL_DIR"
-ARCH=$(uname -m)
-if [[ "$ARCH" != "x86_64" ]]; then
-    echo "[-] Unsupported architecture for prebuilt binary: $ARCH (only x86_64 is currently packaged)."
-    echo "[-] For ARM64 servers, use the multi-arch Docker image: asaddon/xmrig-mo:latest"
-    exit 1
-fi
 
 # Auto-detect latest release tag from GitHub if --version was not explicitly specified
 if [[ "$XMRIG_VERSION" == "latest" ]]; then
@@ -425,18 +423,35 @@ if [[ "$XMRIG_VERSION" == "latest" ]]; then
     XMRIG_VERSION="${LATEST_TAG:-v6.27.1}"
 fi
 
+case "$ARCH" in
+    x86_64)
+        # Prefer modern GCC 13 + hwloc 2.x build ('lin'); automatically fall back to glibc-2.12
+        # static-deps build ('lin-compat') if the host has older glibc or missing shared libs
+        DOWNLOAD_URLS=(
+            "https://github.com/asaddon/xmrig/releases/download/${XMRIG_VERSION}/xmrig-${XMRIG_VERSION}-lin.tar.gz"
+            "https://github.com/asaddon/xmrig/releases/download/${XMRIG_VERSION}/xmrig-${XMRIG_VERSION}-lin-compat.tar.gz"
+            "https://raw.githubusercontent.com/MoneroOcean/xmrig_setup/master/xmrig.tar.gz"
+        )
+        ;;
+    aarch64|arm64)
+        # Static Linux ARM64 release build (runs across Ubuntu, Debian, Oracle Linux, Rocky, Alpine, etc.)
+        DOWNLOAD_URLS=(
+            "https://github.com/asaddon/xmrig/releases/download/${XMRIG_VERSION}/xmrig-${XMRIG_VERSION}-lin-arm64.tar.gz"
+        )
+        ;;
+    *)
+        echo "[-] Unsupported architecture for prebuilt binary: $ARCH (supported: x86_64, aarch64)."
+        exit 1
+        ;;
+esac
+
 TMP_TAR="/tmp/xmrig-${XMRIG_VERSION}.tar.gz"
 TMP_EXTRACT="/tmp/xmrig-extract-$$"
 rm -rf "$TMP_TAR" "$TMP_EXTRACT"
 
-# Prefer modern GCC 13 + hwloc 2.x build ('lin'); automatically fall back to glibc-2.12
-# static-deps build ('lin-compat') if the host has older glibc or missing shared libs
 DOWNLOADED=0
 XMRIG_BIN=""
-for URL in \
-    "https://github.com/asaddon/xmrig/releases/download/${XMRIG_VERSION}/xmrig-${XMRIG_VERSION}-lin.tar.gz" \
-    "https://github.com/asaddon/xmrig/releases/download/${XMRIG_VERSION}/xmrig-${XMRIG_VERSION}-lin-compat.tar.gz" \
-    "https://raw.githubusercontent.com/MoneroOcean/xmrig_setup/master/xmrig.tar.gz"
+for URL in "${DOWNLOAD_URLS[@]}"
 do
     echo "[+] Downloading: $URL"
     rm -rf "$TMP_TAR" "$TMP_EXTRACT"

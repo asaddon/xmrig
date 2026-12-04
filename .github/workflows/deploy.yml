@@ -124,6 +124,102 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  ubuntu-arm64:
+    name: Build Linux ARM64 static artifacts
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Verify runner architecture
+        run: test "$(uname -m)" = "aarch64"
+
+      - name: Prepare source archive
+        run: tar --exclude=.git -czf /tmp/xmrig-source.tar.gz .
+
+      - name: Run static build inside Alpine ARM64
+        run: |
+          mkdir -p /tmp/xmrig-docker
+          cp /tmp/xmrig-source.tar.gz /tmp/xmrig-docker/source.tar.gz
+          cat >/tmp/xmrig-docker/build.sh <<'EOF'
+          set -eux
+
+          apk add --no-cache \
+            build-base \
+            cmake \
+            curl \
+            file \
+            git \
+            libuv-dev \
+            libuv-static \
+            linux-headers \
+            openssl-dev \
+            openssl-libs-static
+
+          JOBS="$(nproc)"
+          gcc --version
+          g++ --version
+
+          cd /tmp
+          HWLOC_VERSION=2.12.1
+          curl -fsSLO "https://download.open-mpi.org/release/hwloc/v2.12/hwloc-${HWLOC_VERSION}.tar.gz"
+          tar -xzf "hwloc-${HWLOC_VERSION}.tar.gz"
+          (cd "hwloc-${HWLOC_VERSION}" && ./configure --disable-shared --enable-static --disable-io --disable-libudev --disable-libxml2 && make -j"${JOBS}")
+
+          mkdir -p /tmp/xmrig
+          tar -xzf /tmp/xmrig-docker/source.tar.gz -C /tmp/xmrig
+          cd /tmp/xmrig
+
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_STATIC=ON \
+            -DWITH_OPENCL=OFF \
+            -DWITH_CUDA=OFF \
+            -DUV_LIBRARY=/usr/lib/libuv.a \
+            -DHWLOC_INCLUDE_DIR="/tmp/hwloc-${HWLOC_VERSION}/include" \
+            -DHWLOC_LIBRARY="/tmp/hwloc-${HWLOC_VERSION}/hwloc/.libs/libhwloc.a"
+          cmake --build build --parallel "${JOBS}"
+
+          file build/xmrig
+          if readelf -d build/xmrig 2>&1 | grep -q NEEDED; then
+            echo "ARM64 release binary must be statically linked"
+            exit 1
+          fi
+          ./build/xmrig --version
+
+          cmake -S tests/hash -B build/hash-tests -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS="-static"
+          cmake --build build/hash-tests --target hash-tests --parallel "${JOBS}"
+          cmake --build build/hash-tests --target check-hashes --parallel "${JOBS}"
+
+          mkdir -p /tmp/package
+          cp build/xmrig /tmp/package/
+          cp src/config.json /tmp/package/
+          cp build/xmrig /tmp/xmrig-docker/xmrig-arm64
+          cp build/hash-tests/hash-tests /tmp/xmrig-docker/hash-tests-arm64
+          tar -C /tmp/package -czf "/tmp/xmrig-docker/xmrig-${VERSION}-lin-arm64.tar.gz" xmrig config.json
+          EOF
+          chmod +x /tmp/xmrig-docker/build.sh
+          docker run --rm \
+            -e VERSION="${VERSION}" \
+            -v /tmp/xmrig-docker:/tmp/xmrig-docker \
+            alpine:3.20 \
+            /bin/sh /tmp/xmrig-docker/build.sh
+
+      - name: Run ARM64 artifact test suite on Ubuntu host
+        run: |
+          /tmp/xmrig-docker/xmrig-arm64 --version
+          node run_tests.js --safe --skip-build --hash-binary /tmp/xmrig-docker/hash-tests-arm64 --binary /tmp/xmrig-docker/xmrig-arm64
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: lin-arm64
+          path: /tmp/xmrig-docker/xmrig-${{ env.VERSION }}-lin-arm64.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
   macos:
     name: Build macOS ${{ matrix.suffix }} artifacts
     runs-on: ${{ matrix.runner }}
@@ -290,6 +386,7 @@ jobs:
     needs:
       - windows
       - ubuntu
+      - ubuntu-arm64
       - macos
       - ubuntu-compat
 
