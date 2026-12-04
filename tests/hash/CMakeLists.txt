@@ -189,6 +189,28 @@ if (CMAKE_CXX_COMPILER_ID MATCHES GNU OR CMAKE_CXX_COMPILER_ID MATCHES Clang)
     endif()
 endif()
 
+if (CMAKE_CXX_COMPILER_ID MATCHES GNU)
+    option(WITH_LTO "Enable Link-Time Optimization (Release builds; OFF by default on GCC)" OFF)
+else()
+    option(WITH_LTO "Enable Link-Time Optimization (Release builds)" ON)
+endif()
+
+if (WITH_LTO AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    if (POLICY CMP0069)
+        cmake_policy(SET CMP0069 NEW)
+    endif()
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT XMRIG_IPO_SUPPORTED OUTPUT XMRIG_IPO_ERROR LANGUAGES C CXX)
+    if (XMRIG_IPO_SUPPORTED)
+        set_property(TARGET hash-tests PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+        foreach(_lto_target argon2 ghostrider)
+            if (TARGET "${_lto_target}")
+                set_property(TARGET "${_lto_target}" PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+            endif()
+        endforeach()
+    endif()
+endif()
+
 add_custom_target(check-hashes
     COMMAND hash-tests --suite small
     DEPENDS hash-tests

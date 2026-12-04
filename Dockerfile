@@ -16,7 +16,7 @@ COPY . .
 
 # Set DONATE_LEVEL via build arg: defaults to 1 (enabled like original), can be set to 0 to disable
 ARG DONATE_LEVEL=1
-ARG WITH_LTO=ON
+ARG WITH_LTO=OFF
 ARG XMRIG_ARCH=""
 
 RUN cmake -Bbuild \

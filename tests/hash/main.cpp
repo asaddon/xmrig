@@ -154,6 +154,13 @@ static void verifyCn(TestState &state, Algorithm::Id id, const char *name, const
 
     fn(test_input, 76, out.data(), ctx.data(), 0);
     state.expect(name, out.data(), expected, out.size());
+
+    auto fnAsm = CnHash::fn(algorithm, av, Assembly::AUTO);
+    if (fnAsm && fnAsm != fn) {
+        out.fill(0);
+        fnAsm(test_input, 76, out.data(), ctx.data(), 0);
+        state.expect(name, out.data(), expected, out.size());
+    }
 }
 
 
@@ -168,6 +175,15 @@ static void verifyCnR(TestState &state)
     for (size_t i = 0; i < sizeof(cn_r_test_input) / sizeof(cn_r_test_input[0]); ++i) {
         fn(cn_r_test_input[i].data, cn_r_test_input[i].size, out.data(), ctx.data(), cn_r_test_input[i].height);
         state.expect("cn/r", out.data(), test_output_r + i * out.size(), out.size());
+    }
+
+    auto fnAsm = CnHash::fn(algorithm, av, Assembly::AUTO);
+    if (fnAsm && fnAsm != fn) {
+        for (size_t i = 0; i < sizeof(cn_r_test_input) / sizeof(cn_r_test_input[0]); ++i) {
+            out.fill(0);
+            fnAsm(cn_r_test_input[i].data, cn_r_test_input[i].size, out.data(), ctx.data(), cn_r_test_input[i].height);
+            state.expect("cn/r (asm)", out.data(), test_output_r + i * out.size(), out.size());
+        }
     }
 }
 
