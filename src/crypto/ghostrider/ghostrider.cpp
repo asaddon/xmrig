@@ -230,14 +230,18 @@ namespace ghostrider
 
 static struct AlgoTune
 {
-    double hashrate = 0.0;
-    uint32_t step = 1;
-    uint32_t threads = 1;
+    double hashrate;
+    uint32_t step;
+    uint32_t threads;
 } tuneDefault[6] = {
 #ifdef XMRIG_ARM
     { 0.0, 2, 1 }, { 0.0, 2, 1 }, { 0.0, 1, 1 }, { 0.0, 2, 1 }, { 0.0, 2, 1 }, { 0.0, 2, 1 }
+#else
+    { 0.0, 1, 1 }, { 0.0, 1, 1 }, { 0.0, 1, 1 }, { 0.0, 1, 1 }, { 0.0, 1, 1 }, { 0.0, 1, 1 }
 #endif
-}, tune8MB[6];
+}, tune8MB[6] = {
+    { 0.0, 1, 1 }, { 0.0, 1, 1 }, { 0.0, 1, 1 }, { 0.0, 1, 1 }, { 0.0, 1, 1 }, { 0.0, 1, 1 }
+};
 
 
 struct HelperThread
