@@ -62,7 +62,7 @@ void argon2_select_impl()
 {
     argon2_impl_list impls;
     const argon2_impl *best_impl = NULL;
-    uint64_t best_bench = UINT_MAX;
+    uint64_t best_bench = UINT64_MAX;
 
     argon2_get_impl_list(&impls);
 

@@ -15,6 +15,8 @@ void xmrig_echo512_aesni(const uint8_t *data, size_t size, uint8_t *output);
 void xmrig_shavite512_aesni(const uint8_t *data, size_t size, uint8_t *output);
 void xmrig_cubehash512_sse2(const uint8_t *data, size_t size, uint8_t *output);
 void xmrig_luffa512_sse2(const uint8_t *data, size_t size, uint8_t *output);
+void xmrig_groestl512_aesni(const uint8_t *data, size_t size, uint8_t *output);
+void xmrig_simd512_sse2(const uint8_t *data, size_t size, uint8_t *output);
 #endif
 
 #ifdef __cplusplus

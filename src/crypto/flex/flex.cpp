@@ -25,6 +25,7 @@ extern "C" {
 #include "../ghostrider/sph_whirlpool.h"
 #include "../ghostrider/sph_sha2.h"
 #include "../ghostrider/sph_simd_x86.h"
+#include "../ghostrider/sph_simd_arm.h"
 #include "./flex_keccak.h"
 }
 #include <stdio.h>
@@ -126,6 +127,8 @@ struct FlexCnTable {
 		const bool hwAES = Cpu::info()->hasAES();
 #ifdef XMRIG_GHOSTRIDER_SIMD_X86
 		hwSimd = hwAES && Cpu::info()->has(ICpuInfo::FLAG_SSE41);
+#elif defined(XMRIG_GHOSTRIDER_AES_ARM64)
+		hwSimd = hwAES;
 #else
 		hwSimd = false;
 #endif
@@ -189,7 +192,7 @@ union FlexHashCtx {
 };
 
 static inline void runCoreHash(uint8_t algo, FlexHashCtx& hctx, const void* in, size_t size, uint32_t* hash, bool hwSimd) {
-#ifndef XMRIG_GHOSTRIDER_SIMD_X86
+#if !defined(XMRIG_GHOSTRIDER_SIMD_X86) && !defined(XMRIG_GHOSTRIDER_AES_ARM64)
 	(void)hwSimd;
 #endif
 	switch (algo) {
@@ -204,6 +207,17 @@ static inline void runCoreHash(uint8_t algo, FlexHashCtx& hctx, const void* in, 
 		sph_bmw512_close(&hctx.bmw, hash);
 		break;
 	case GROESTL:
+#ifdef XMRIG_GHOSTRIDER_SIMD_X86
+		if (hwSimd) {
+			xmrig_groestl512_aesni(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+			break;
+		}
+#elif defined(XMRIG_GHOSTRIDER_AES_ARM64)
+		if (hwSimd) {
+			xmrig_groestl512_arm(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+			break;
+		}
+#endif
 		sph_groestl512_init(&hctx.groestl);
 		sph_groestl512(&hctx.groestl, in, size);
 		sph_groestl512_close(&hctx.groestl, hash);
@@ -219,6 +233,9 @@ static inline void runCoreHash(uint8_t algo, FlexHashCtx& hctx, const void* in, 
 		sph_skein512_close(&hctx.skein, hash);
 		break;
 	case LUFFA:
+#ifdef XMRIG_GHOSTRIDER_SIMD_ARM64
+		xmrig_luffa512_neon(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+#else
 #ifdef XMRIG_GHOSTRIDER_SIMD_X86
 		if (hwSimd) {
 			xmrig_luffa512_sse2(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
@@ -228,8 +245,12 @@ static inline void runCoreHash(uint8_t algo, FlexHashCtx& hctx, const void* in, 
 		sph_luffa512_init(&hctx.luffa);
 		sph_luffa512(&hctx.luffa, in, size);
 		sph_luffa512_close(&hctx.luffa, hash);
+#endif
 		break;
 	case CUBEHASH:
+#ifdef XMRIG_GHOSTRIDER_SIMD_ARM64
+		xmrig_cubehash512_neon(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+#else
 #ifdef XMRIG_GHOSTRIDER_SIMD_X86
 		if (hwSimd) {
 			xmrig_cubehash512_sse2(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
@@ -239,11 +260,17 @@ static inline void runCoreHash(uint8_t algo, FlexHashCtx& hctx, const void* in, 
 		sph_cubehash512_init(&hctx.cubehash);
 		sph_cubehash512(&hctx.cubehash, in, size);
 		sph_cubehash512_close(&hctx.cubehash, hash);
+#endif
 		break;
 	case SHAVITE:
 #ifdef XMRIG_GHOSTRIDER_SIMD_X86
 		if (hwSimd) {
 			xmrig_shavite512_aesni(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+			break;
+		}
+#elif defined(XMRIG_GHOSTRIDER_AES_ARM64)
+		if (hwSimd) {
+			xmrig_shavite512_arm(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
 			break;
 		}
 #endif
@@ -252,14 +279,29 @@ static inline void runCoreHash(uint8_t algo, FlexHashCtx& hctx, const void* in, 
 		sph_shavite512_close(&hctx.shavite, hash);
 		break;
 	case SIMD:
+#ifdef XMRIG_GHOSTRIDER_SIMD_ARM64
+		xmrig_simd512_neon(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+#else
+#ifdef XMRIG_GHOSTRIDER_SIMD_X86
+		if (hwSimd) {
+			xmrig_simd512_sse2(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+			break;
+		}
+#endif
 		sph_simd512_init(&hctx.simd);
 		sph_simd512(&hctx.simd, in, size);
 		sph_simd512_close(&hctx.simd, hash);
+#endif
 		break;
 	case ECHO:
 #ifdef XMRIG_GHOSTRIDER_SIMD_X86
 		if (hwSimd) {
 			xmrig_echo512_aesni(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+			break;
+		}
+#elif defined(XMRIG_GHOSTRIDER_AES_ARM64)
+		if (hwSimd) {
+			xmrig_echo512_arm(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
 			break;
 		}
 #endif

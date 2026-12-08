@@ -21,9 +21,12 @@
 #include "crypto/ghostrider/ghostrider.h"
 #include "crypto/ghostrider/sph_cubehash.h"
 #include "crypto/ghostrider/sph_echo.h"
+#include "crypto/ghostrider/sph_groestl.h"
 #include "crypto/ghostrider/sph_luffa.h"
 #include "crypto/ghostrider/sph_shavite.h"
+#include "crypto/ghostrider/sph_simd.h"
 #include "crypto/ghostrider/sph_simd_x86.h"
+#include "crypto/ghostrider/sph_simd_arm.h"
 #include "crypto/randomx/intrin_portable.h"
 #include "crypto/randomx/randomx.h"
 #include "crypto/rx/RxAlgo.h"
@@ -220,8 +223,8 @@ static void verifyGhostRider(TestState &state)
 
 #ifdef XMRIG_GHOSTRIDER_SIMD_X86
     if (Cpu::info()->hasAES() && Cpu::info()->has(ICpuInfo::FLAG_SSE41)) {
-        static const size_t lengths[] = { 0, 1, 31, 32, 64, 80, 109, 110, 128 };
-        uint8_t input[128];
+        static const size_t lengths[] = { 0, 1, 31, 32, 64, 80, 109, 110, 119, 120, 127, 128, 129, 256 };
+        uint8_t input[256];
         for (size_t i = 0; i < sizeof(input); ++i) {
             input[i] = static_cast<uint8_t>(i * 37 + 13);
         }
@@ -255,6 +258,80 @@ static void verifyGhostRider(TestState &state)
             sph_luffa512_close(&luffaCtx, ref);
             xmrig_luffa512_sse2(input, len, opt);
             state.expect("sph/luffa512-sse2", opt, ref, sizeof(ref));
+
+            sph_groestl512_context groestlCtx;
+            sph_groestl512_init(&groestlCtx);
+            sph_groestl512(&groestlCtx, input, len);
+            sph_groestl512_close(&groestlCtx, ref);
+            xmrig_groestl512_aesni(input, len, opt);
+            state.expect("sph/groestl512-aesni", opt, ref, sizeof(ref));
+
+            sph_simd512_context simdCtx;
+            sph_simd512_init(&simdCtx);
+            sph_simd512(&simdCtx, input, len);
+            sph_simd512_close(&simdCtx, ref);
+            xmrig_simd512_sse2(input, len, opt);
+            state.expect("sph/simd512-sse2", opt, ref, sizeof(ref));
+        }
+    }
+#elif defined(XMRIG_GHOSTRIDER_SIMD_ARM64)
+    {
+        static const size_t lengths[] = { 0, 1, 31, 32, 64, 80, 109, 110, 119, 120, 127, 128, 129, 256 };
+        uint8_t input[256];
+        for (size_t i = 0; i < sizeof(input); ++i) {
+            input[i] = static_cast<uint8_t>(i * 37 + 13);
+        }
+
+        uint8_t ref[64], opt[64];
+        const bool hwAES = Cpu::info()->hasAES();
+        for (size_t len : lengths) {
+            sph_cubehash512_context cubeCtx;
+            sph_cubehash512_init(&cubeCtx);
+            sph_cubehash512(&cubeCtx, input, len);
+            sph_cubehash512_close(&cubeCtx, ref);
+            xmrig_cubehash512_neon(input, len, opt);
+            state.expect("sph/cubehash512-neon", opt, ref, sizeof(ref));
+
+            sph_luffa512_context luffaCtx;
+            sph_luffa512_init(&luffaCtx);
+            sph_luffa512(&luffaCtx, input, len);
+            sph_luffa512_close(&luffaCtx, ref);
+            xmrig_luffa512_neon(input, len, opt);
+            state.expect("sph/luffa512-neon", opt, ref, sizeof(ref));
+
+            sph_simd512_context simdCtx;
+            sph_simd512_init(&simdCtx);
+            sph_simd512(&simdCtx, input, len);
+            sph_simd512_close(&simdCtx, ref);
+            xmrig_simd512_neon(input, len, opt);
+            state.expect("sph/simd512-neon", opt, ref, sizeof(ref));
+
+#ifdef XMRIG_GHOSTRIDER_AES_ARM64
+            if (hwAES) {
+                sph_echo512_context echoCtx;
+                sph_echo512_init(&echoCtx);
+                sph_echo512(&echoCtx, input, len);
+                sph_echo512_close(&echoCtx, ref);
+                xmrig_echo512_arm(input, len, opt);
+                state.expect("sph/echo512-arm", opt, ref, sizeof(ref));
+
+                sph_shavite512_context shaviteCtx;
+                sph_shavite512_init(&shaviteCtx);
+                sph_shavite512(&shaviteCtx, input, len);
+                sph_shavite512_close(&shaviteCtx, ref);
+                xmrig_shavite512_arm(input, len, opt);
+                state.expect("sph/shavite512-arm", opt, ref, sizeof(ref));
+
+                sph_groestl512_context groestlCtx;
+                sph_groestl512_init(&groestlCtx);
+                sph_groestl512(&groestlCtx, input, len);
+                sph_groestl512_close(&groestlCtx, ref);
+                xmrig_groestl512_arm(input, len, opt);
+                state.expect("sph/groestl512-arm", opt, ref, sizeof(ref));
+            }
+#else
+            (void)hwAES;
+#endif
         }
     }
 #endif

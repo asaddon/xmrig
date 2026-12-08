@@ -97,11 +97,16 @@ xmrig::CpuWorker<N>::CpuWorker(size_t id, const CpuLaunchData &data) :
     else
 #   endif
     {
-        m_memory = new VirtualMemory(m_algorithm.l3() * N, data.hugePages, false, true, node(), VirtualMemory::kDefaultHugePageSize);
+        // Flex octa-batch packs all active CN lanes inside ctx[0]->memory (<= 2 MB),
+        // so allocating m_algorithm.l3() * N would waste 7/8 of its huge pages.
+        const size_t memSize = (m_algorithm == Algorithm::FLEX_KCN) ? m_algorithm.l3() : (m_algorithm.l3() * N);
+        m_memory = new VirtualMemory(memSize, data.hugePages, false, true, node(), VirtualMemory::kDefaultHugePageSize);
     }
 
 #   ifdef XMRIG_ALGO_GHOSTRIDER
-    m_ghHelper = ghostrider::create_helper_thread(affinity(), data.priority, data.affinities);
+    if (m_algorithm == Algorithm::GHOSTRIDER_RTM) {
+        m_ghHelper = ghostrider::create_helper_thread(affinity(), data.priority, data.affinities);
+    }
 #   endif
 }
 
@@ -588,7 +593,8 @@ void xmrig::CpuWorker<N>::allocateCnCtx()
         }
 #       endif
 
-        CnCtx::create(m_ctx, m_memory->scratchpad() + shift, m_algorithm.l3(), N);
+        const size_t ctxStride = (m_algorithm == Algorithm::FLEX_KCN) ? 0 : m_algorithm.l3();
+        CnCtx::create(m_ctx, m_memory->scratchpad() + shift, ctxStride, N);
     }
 }
 

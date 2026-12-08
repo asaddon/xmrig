@@ -46,6 +46,7 @@ extern int xmrig_ar2_check_avx512f();
 extern int xmrig_ar2_check_avx2();
 extern int xmrig_ar2_check_ssse3();
 extern int xmrig_ar2_check_sse2();
+extern int xmrig_ar2_check_neon();
 
 
 }
@@ -69,6 +70,18 @@ bool xmrig::argon2::Impl::select(const String &nameHint, bool benchmark)
             }
             else if (xmrig_ar2_check_sse2()) {
                 hint = "SSE2";
+            }
+        }
+
+        if (!hint.isEmpty()) {
+            argon2_select_impl_by_name(hint);
+        }
+#       elif defined(__aarch64__) || defined(_M_ARM64)
+        auto hint = nameHint;
+
+        if (hint.isEmpty() && !benchmark) {
+            if (xmrig_ar2_check_neon()) {
+                hint = "NEON";
             }
         }
 

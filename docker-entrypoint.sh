@@ -42,14 +42,14 @@ if [ -n "$POOL_URL" ] && [ -n "$WALLET_ADDRESS" ]; then
         *" --cpu-memory-pool="*) ;;
         *) ARGS="${ARGS} --cpu-memory-pool=-1" ;;
     esac
-    # Enable TLS when POOL_TLS is true, or auto-enable on MoneroOcean TLS port 20004 / stratum+ssl://
+    # Enable TLS when POOL_TLS is true, or auto-enable on MoneroOcean TLS ports (443, 20001-28192) / stratum+ssl://
     ENABLE_TLS=0
     case "${POOL_TLS}" in
         true|TRUE|1|yes|YES) ENABLE_TLS=1 ;;
         false|FALSE|0|no|NO) ENABLE_TLS=0 ;;
         "")
             case "${POOL_URL}" in
-                *:20004|stratum+ssl://*) ENABLE_TLS=1 ;;
+                *:443|*:20001|*:20002|*:20004|*:20008|*:20016|*:20032|*:20064|*:20128|*:20256|*:20512|*:21024|*:22048|*:24096|*:28192|stratum+ssl://*) ENABLE_TLS=1 ;;
             esac
             ;;
     esac

@@ -33,6 +33,7 @@
 #include "sph_shabal.h"
 #include "sph_whirlpool.h"
 #include "sph_simd_x86.h"
+#include "sph_simd_arm.h"
 
 #include "base/io/log/Log.h"
 #include "base/io/log/Tags.h"
@@ -98,14 +99,38 @@ static const core_hash_func core_hash[15] = { h0, h1, h2, h3, h4, h5, h6, h7, h8
 
 #ifdef XMRIG_GHOSTRIDER_SIMD_X86
 static const core_hash_func core_hash_simd[15] = {
-    h0, h1, h2, h3, h4, h5,
+    h0, h1,
+    xmrig_groestl512_aesni,
+    h3, h4, h5,
     xmrig_luffa512_sse2,
     xmrig_cubehash512_sse2,
     xmrig_shavite512_aesni,
-    h9,
+    xmrig_simd512_sse2,
     xmrig_echo512_aesni,
     h11, h12, h13, h14
 };
+#elif defined(XMRIG_GHOSTRIDER_SIMD_ARM64)
+static const core_hash_func core_hash_neon[15] = {
+    h0, h1, h2, h3, h4, h5,
+    xmrig_luffa512_neon,
+    xmrig_cubehash512_neon,
+    h8,
+    xmrig_simd512_neon,
+    h10, h11, h12, h13, h14
+};
+#ifdef XMRIG_GHOSTRIDER_AES_ARM64
+static const core_hash_func core_hash_arm_aes[15] = {
+    h0, h1,
+    xmrig_groestl512_arm,
+    h3, h4, h5,
+    xmrig_luffa512_neon,
+    xmrig_cubehash512_neon,
+    xmrig_shavite512_arm,
+    xmrig_simd512_neon,
+    xmrig_echo512_arm,
+    h11, h12, h13, h14
+};
+#endif
 #endif
 
 static inline const core_hash_func* get_core_hash()
@@ -114,6 +139,13 @@ static inline const core_hash_func* get_core_hash()
     if (xmrig::Cpu::info()->hasAES() && xmrig::Cpu::info()->has(xmrig::ICpuInfo::FLAG_SSE41)) {
         return core_hash_simd;
     }
+#elif defined(XMRIG_GHOSTRIDER_SIMD_ARM64)
+#ifdef XMRIG_GHOSTRIDER_AES_ARM64
+    if (xmrig::Cpu::info()->hasAES()) {
+        return core_hash_arm_aes;
+    }
+#endif
+    return core_hash_neon;
 #endif
     return core_hash;
 }
@@ -140,6 +172,17 @@ static constexpr const char* cn_names[6] = {
     "cn/turtle-lite (128 KB)",
 };
 
+#if defined(XMRIG_ARM) || defined(XMRIG_RISCV)
+// CryptoNight_arm.h / CryptoNight_riscv.h use full Algorithm::l3() without the x86 half_mem split.
+static constexpr size_t cn_sizes[6] = {
+    Algorithm::l3(Algorithm::CN_GR_0),     // 512 KB
+    Algorithm::l3(Algorithm::CN_GR_1),     // 512 KB
+    Algorithm::l3(Algorithm::CN_GR_2),     // 2 MB
+    Algorithm::l3(Algorithm::CN_GR_3),     // 1 MB
+    Algorithm::l3(Algorithm::CN_GR_4),     // 256 KB
+    Algorithm::l3(Algorithm::CN_GR_5),     // 256 KB
+};
+#else
 static constexpr size_t cn_sizes[6] = {
     Algorithm::l3(Algorithm::CN_GR_0),     // 512 KB
     Algorithm::l3(Algorithm::CN_GR_1) / 2, // 256 KB
@@ -148,6 +191,7 @@ static constexpr size_t cn_sizes[6] = {
     Algorithm::l3(Algorithm::CN_GR_4),     // 256 KB
     Algorithm::l3(Algorithm::CN_GR_5) / 2, // 128 KB
 };
+#endif
 
 static constexpr CnHash::AlgoVariant av_hw_aes[5] = { CnHash::AV_SINGLE, CnHash::AV_SINGLE, CnHash::AV_DOUBLE, CnHash::AV_TRIPLE, CnHash::AV_QUAD };
 static constexpr CnHash::AlgoVariant av_soft_aes[5] = { CnHash::AV_SINGLE_SOFT, CnHash::AV_SINGLE_SOFT, CnHash::AV_DOUBLE_SOFT, CnHash::AV_TRIPLE_SOFT, CnHash::AV_QUAD_SOFT };
@@ -189,7 +233,11 @@ static struct AlgoTune
     double hashrate = 0.0;
     uint32_t step = 1;
     uint32_t threads = 1;
-} tuneDefault[6], tune8MB[6];
+} tuneDefault[6] = {
+#ifdef XMRIG_ARM
+    { 0.0, 2, 1 }, { 0.0, 2, 1 }, { 0.0, 1, 1 }, { 0.0, 2, 1 }, { 0.0, 2, 1 }, { 0.0, 2, 1 }
+#endif
+}, tune8MB[6];
 
 
 struct HelperThread
@@ -834,7 +882,9 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
     uint32_t cn_indices[6];
     select_indices(cn_indices, seed);
 
-#if defined(XMRIG_ARM) || defined(XMRIG_RISCV)
+#if defined(XMRIG_ARM)
+    uint32_t step[6] = { 2, 2, 1, 2, 2, 2 };
+#elif defined(XMRIG_RISCV)
     uint32_t step[6] = { 1, 1, 1, 1, 1, 1 };
 #else
     uint32_t step[6] = { 4, 4, 1, 2, 4, 4 };
