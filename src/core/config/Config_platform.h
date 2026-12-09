@@ -134,6 +134,8 @@ static const option options[] = {
     { "no-rdmsr",              0, nullptr, IConfig::RandomXRdmsrKey       },
     { "randomx-cache-qos",     0, nullptr, IConfig::RandomXCacheQoSKey    },
     { "cache-qos",             0, nullptr, IConfig::RandomXCacheQoSKey    },
+    { "randomx-scratchpad-prefetch-mode", 1, nullptr, IConfig::RandomXScratchpadPrefetchModeKey },
+    { "randomx-prefetch-mode",            1, nullptr, IConfig::RandomXScratchpadPrefetchModeKey },
 #   endif
 #   ifdef XMRIG_FEATURE_OPENCL
     { "opencl",                0, nullptr, IConfig::OclKey                },

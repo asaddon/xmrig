@@ -62,6 +62,7 @@ if [ -n "$POOL_URL" ] && [ -n "$WALLET_ADDRESS" ]; then
     [ -n "$RIG_ID" ] && ARGS="${ARGS} --rig-id ${RIG_ID}"
     [ -n "$ALGO" ] && ARGS="${ARGS} -a ${ALGO}"
     [ -n "$COIN" ] && ARGS="${ARGS} --coin ${COIN}"
+    [ -n "$RANDOMX_PREFETCH_MODE" ] && ARGS="${ARGS} --randomx-scratchpad-prefetch-mode ${RANDOMX_PREFETCH_MODE}"
     [ -n "$EXTRA_ARGS" ] && ARGS="${ARGS} ${EXTRA_ARGS}"
     # shellcheck disable=SC2086
     exec /usr/local/bin/xmrig $ARGS

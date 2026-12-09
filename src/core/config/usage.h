@@ -106,6 +106,7 @@ static inline const std::string &usage()
     u += "      --randomx-wrmsr=N         write custom value(s) to MSR registers or disable MSR mod (-1)\n";
     u += "      --randomx-no-rdmsr        disable reverting initial MSR values on exit\n";
     u += "      --randomx-cache-qos       enable Cache QoS\n";
+    u += "      --randomx-prefetch-mode=N scratchpad prefetch mode: 0=off, 1=prefetcht0, 2=prefetchnta, 3=mov\n";
 #   endif
 
 #   ifdef XMRIG_FEATURE_OPENCL
