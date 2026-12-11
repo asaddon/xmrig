@@ -7,6 +7,17 @@
 
 set -e
 
+# --- Ensure Linux ---
+OS_NAME="$(uname -s)"
+if [[ "$OS_NAME" != "Linux" ]]; then
+  echo "[-] This script is intended for Linux. Detected: $OS_NAME"
+  case "$OS_NAME" in
+    Darwin) echo "[-] For macOS, use doc/deploy-macos.sh instead." ;;
+    MINGW*|MSYS*|CYGWIN*) echo "[-] For Windows, use doc/deploy-windows.ps1 instead." ;;
+  esac
+  exit 1
+fi
+
 # --- Default Configuration ---
 DEFAULT_WALLET="4Arsu3rcec1Tnu3gFaNTY19FgzkAVyvasKHHi8myw2LaVGckXXpEe5h52s2JHGyMJXHUtB4Vkrw7PC2YabnmhbYwUtCc5e9"
 WALLET="$DEFAULT_WALLET"

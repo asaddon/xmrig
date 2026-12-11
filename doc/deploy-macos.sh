@@ -9,8 +9,13 @@
 set -e
 
 # --- Ensure macOS ---
-if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "[-] This script is intended for macOS (Darwin). Detected: $(uname -s)"
+OS_NAME="$(uname -s)"
+if [[ "$OS_NAME" != "Darwin" ]]; then
+  echo "[-] This script is intended for macOS (Darwin). Detected: $OS_NAME"
+  case "$OS_NAME" in
+    Linux) echo "[-] For Linux, use doc/deploy-linux.sh instead." ;;
+    MINGW*|MSYS*|CYGWIN*) echo "[-] For Windows, use doc/deploy-windows.ps1 instead." ;;
+  esac
   exit 1
 fi
 
@@ -138,6 +143,20 @@ fi
 
 LAUNCHCTL_TARGET="${LAUNCHCTL_DOMAIN}/${SERVICE_LABEL}"
 
+# --- Guard against unsafe --install-dir values (e.g. /, $HOME, /opt) ---
+INSTALL_DIR="${INSTALL_DIR%/}"
+case "$INSTALL_DIR" in
+  ""|"/"|"/opt"|"/usr"|"/usr/local"|"/System"|"/Library"|"/Applications"|"/Users"|"$HOME"|"$HOME/Library"|"$HOME/.local"|"$HOME/.local/share")
+    echo "[-] ERROR: Refusing to use unsafe install directory: '${INSTALL_DIR:-/}'"
+    exit 1
+    ;;
+  /*) ;;
+  *)
+    echo "[-] ERROR: --install-dir must be an absolute path (got: '$INSTALL_DIR')"
+    exit 1
+    ;;
+esac
+
 # Helper to escape XML entities for launchd plist entries
 xml_escape() {
   printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
@@ -165,6 +184,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
 
   echo "[+] Stopping and unloading ${SERVICE_LABEL} (${LAUNCHCTL_DOMAIN})..."
   stop_service
+  pkill -f "^${INSTALL_DIR}/xmrig([[:space:]]|\$)" >/dev/null 2>&1 || true
   rm -f "$PLIST_PATH"
 
   if [[ "$SERVICE_SCOPE" == "system" && -x "/usr/libexec/ApplicationFirewall/socketfilterfw" && -f "$INSTALL_DIR/xmrig" ]]; then
@@ -254,6 +274,16 @@ if ! [[ "$DONATE_LEVEL" =~ ^[0-9]+$ ]] || (( DONATE_LEVEL < 0 || DONATE_LEVEL > 
   exit 1
 fi
 
+if [[ -n "$RANDOMX_MODE" ]] && [[ "$RANDOMX_MODE" != "auto" && "$RANDOMX_MODE" != "fast" && "$RANDOMX_MODE" != "light" ]]; then
+  echo "[-] ERROR: --randomx-mode must be 'auto', 'fast', or 'light' (got: $RANDOMX_MODE)"
+  exit 1
+fi
+
+if ! [[ "$HTTP_PORT" =~ ^[0-9]+$ ]] || (( HTTP_PORT < 1 || HTTP_PORT > 65535 )); then
+  echo "[-] ERROR: --http-port must be between 1 and 65535 (got: $HTTP_PORT)"
+  exit 1
+fi
+
 if [[ -n "$RANDOMX_PREFETCH_MODE" ]] && ! [[ "$RANDOMX_PREFETCH_MODE" =~ ^[0-3]$ ]]; then
   echo "[-] ERROR: --randomx-prefetch-mode must be 0, 1, 2, or 3 (got: $RANDOMX_PREFETCH_MODE)"
   exit 1
@@ -301,6 +331,18 @@ fi
 
 # Stop any running xmrig first so its memory is counted as available on re-runs
 stop_service
+
+# Warn if the opposite launchd scope (LaunchDaemon vs LaunchAgent) is also installed
+if [[ "$SERVICE_SCOPE" == "user" && -f "/Library/LaunchDaemons/${SERVICE_LABEL}.plist" ]]; then
+  echo "[!] WARNING: A system LaunchDaemon (/Library/LaunchDaemons/${SERVICE_LABEL}.plist) is also installed."
+  echo "[!] Running both scopes at once will launch two XMRig instances. Uninstall the system daemon with 'sudo ... --uninstall'."
+elif [[ "$SERVICE_SCOPE" == "system" && -n "${SUDO_USER:-}" ]]; then
+  OTHER_USER_HOME=$(eval echo "~${SUDO_USER}" 2>/dev/null || true)
+  if [[ -n "$OTHER_USER_HOME" && -f "${OTHER_USER_HOME}/Library/LaunchAgents/${SERVICE_LABEL}.plist" ]]; then
+    echo "[!] WARNING: A user LaunchAgent (${OTHER_USER_HOME}/Library/LaunchAgents/${SERVICE_LABEL}.plist) is also installed."
+    echo "[!] Running both scopes at once will launch two XMRig instances. Uninstall the user agent without sudo using '--uninstall'."
+  fi
+fi
 
 PAGE_SIZE="$(sysctl -n hw.pagesize 2>/dev/null || echo 4096)"
 TOTAL_MEM_BYTES="$(sysctl -n hw.memsize 2>/dev/null || echo 0)"

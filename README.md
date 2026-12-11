@@ -78,6 +78,36 @@ irm https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-windows.ps
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-windows.ps1))) -Uninstall
 ```
 
+### Force Fresh Algorithm Calibration (After Upgrades)
+
+After upgrading to a new release with algorithm/SIMD optimizations, reset `algo-perf` so MoneroOcean receives your updated benchmark scores (takes ~2–3 minutes once, then persists across restarts):
+
+**Docker** *(preserves custom `config.json` settings while clearing only `algo-perf`)*:
+```bash
+docker stop xmrig-mo && sudo python3 -c 'import json; p="/path/to/config.json"; d=json.load(open(p)); d["algo-perf"]={}; open(p,"w").write(json.dumps(d,indent=4)+"\n")' && docker start xmrig-mo
+```
+
+**Linux (`systemd`):**
+```bash
+sudo systemctl stop xmrig && echo '{"cpu":{"memory-pool":true}}' | sudo tee /opt/xmrig/config.json >/dev/null && sudo systemctl start xmrig
+```
+
+**macOS (`launchd`):**
+```bash
+# System LaunchDaemon (installed with sudo)
+sudo launchctl bootout system/com.xmrig.miner && echo '{"cpu":{"memory-pool":true}}' | sudo tee /opt/xmrig/config.json >/dev/null && sudo launchctl bootstrap system /Library/LaunchDaemons/com.xmrig.miner.plist
+
+# User LaunchAgent (installed without sudo)
+launchctl bootout "gui/$(id -u)/com.xmrig.miner" && echo '{"cpu":{"memory-pool":true}}' > ~/.local/share/xmrig/config.json && launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.xmrig.miner.plist
+```
+
+**Windows (PowerShell as Administrator):**
+```powershell
+Stop-ScheduledTask -TaskName "XMRigMiner"; Stop-Process -Name "xmrig" -Force -ErrorAction SilentlyContinue
+Set-Content -Path "C:\MoneroOcean\config.json" -Value '{"cpu":{"memory-pool":true}}' -Encoding ASCII -Force
+Start-ScheduledTask -TaskName "XMRigMiner"
+```
+
 ## Docker (MoneroOcean Edition)
 
 This image is built specifically for **MoneroOcean**, with automatic multi-algorithm switching and automatic `config.json` / `algo-perf` persistence when a volume is mounted at `/xmrig`. For Portainer stacks, Compose templates, and performance tuning, see **[DOCKER.md](doc/DOCKER.md)**.
