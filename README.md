@@ -45,6 +45,7 @@ Ready-to-use deployment guides and automated 1-line installers with **persistent
 | :--- | :--- | :--- |
 | **Docker / Portainer** | **[DOCKER.md](doc/DOCKER.md)** | Multi-arch (`amd64`/`arm64`) image, auto-seeded persistent `/xmrig/config.json`, `SCHED_IDLE` yielding |
 | **Linux Servers (Headless)** | **[DEPLOY_LINUX.md](doc/DEPLOY_LINUX.md)** | 1-line systemd installer, RAM-aware Huge Pages + `light`/`auto` mode, `OOMScoreAdjust=1000`, MSR tweaks, `--uninstall` |
+| **macOS (Apple Silicon & Intel)** | **[DEPLOY_MACOS.md](doc/DEPLOY_MACOS.md)** | 1-line `launchd` installer (`LaunchDaemon` / `LaunchAgent`), Rosetta-safe `arm64`/`x86_64` auto-detect, battery pause, `--uninstall` |
 | **Windows (Standalone / Non-Domain)** | **[DEPLOY_WINDOWS.md](doc/DEPLOY_WINDOWS.md)** | 1-line PowerShell installer (`irm \| iex`), Defender-first exclusions, headless `SYSTEM` Scheduled Task, `-Uninstall` |
 | **Windows Active Directory Fleet** | **[DEPLOY_AD.md](doc/DEPLOY_AD.md)** | Zero-WinRM domain-wide automation via Netlogon + SMB + Task Scheduler |
 
@@ -57,6 +58,15 @@ curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-lin
 
 # Uninstall
 curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-linux.sh | sudo bash -s -- --uninstall
+```
+
+**macOS (Apple Silicon M1–M4 & Intel):**
+```bash
+# Interactive install as boot-persistent LaunchDaemon (omit sudo for per-user LaunchAgent)
+curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-macos.sh | sudo bash
+
+# Uninstall (omit sudo if installed as a user LaunchAgent)
+curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-macos.sh | sudo bash -s -- --uninstall
 ```
 
 **Windows (Standalone / Non-Domain — PowerShell as Administrator):**
