@@ -52,10 +52,11 @@ if ($Uninstall) {
     try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
     try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } catch {}
 
-    # Stop any running xmrig.exe process from InstallDir
+    # Stop any running xmrig.exe process from InstallDir and unload WinRing0 driver
     Get-Process -Name "xmrig" -ErrorAction SilentlyContinue | Where-Object {
         try { $_.Path -like "$InstallDir*" } catch { $true }
     } | Stop-Process -Force -ErrorAction SilentlyContinue
+    cmd /c "sc stop WinRing0_1_2_0 >nul 2>&1"
     Start-Sleep -Seconds 1
 
     Write-Host "[+] Removing Firewall rule 'XMRig-API' (if present)..." -ForegroundColor Yellow
@@ -173,11 +174,12 @@ if ($UseWebUI) {
 }
 Write-Host "[+] Install Path   : $InstallDir"
 
-# 2. Stop existing task/process before measuring RAM or replacing binary
+# 2. Stop existing task/process & unload WinRing0 driver before measuring RAM or replacing binary
 try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
 Get-Process -Name "xmrig" -ErrorAction SilentlyContinue | Where-Object {
     try { $_.Path -like "$InstallDir*" } catch { $true }
 } | Stop-Process -Force -ErrorAction SilentlyContinue
+cmd /c "sc stop WinRing0_1_2_0 >nul 2>&1"
 Start-Sleep -Seconds 1
 
 # 3. Auto-detect Available RAM to pick safe RandomX Mode (auto vs light)
@@ -218,7 +220,7 @@ try {
             $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/asaddon/xmrig/releases/latest" -Headers @{ "User-Agent" = "xmrig-deploy-windows" } -TimeoutSec 15
             if ($Release.tag_name) { $Version = $Release.tag_name }
         } catch {
-            $Version = "v6.27.1"
+            $Version = "v6.27.3"
         }
     }
 
@@ -258,8 +260,17 @@ try {
 
     $WinRing = Get-ChildItem -Path $ExtractDir -Filter "WinRing0x64.sys" -Recurse -File | Select-Object -First 1
     if ($WinRing) {
-        Copy-Item -Path $WinRing.FullName -Destination (Join-Path $InstallDir "WinRing0x64.sys") -Force
-        Unblock-File -Path (Join-Path $InstallDir "WinRing0x64.sys") -ErrorAction SilentlyContinue
+        $WinRingDest = Join-Path $InstallDir "WinRing0x64.sys"
+        try {
+            Copy-Item -Path $WinRing.FullName -Destination $WinRingDest -Force -ErrorAction Stop
+            Unblock-File -Path $WinRingDest -ErrorAction SilentlyContinue
+        } catch {
+            if (Test-Path $WinRingDest) {
+                Write-Host "[!] WinRing0x64.sys is currently loaded in the kernel; keeping existing driver." -ForegroundColor DarkYellow
+            } else {
+                throw
+            }
+        }
     }
 }
 finally {
