@@ -100,7 +100,9 @@ curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-lin
 | `--no-webui` / `--disable-webui` | Disabled | Explicitly keep HTTP API disabled without prompting. |
 | `--http-port <PORT>` | `18080` | Custom HTTP API port (automatically enables Web UI). |
 | `--log-file` / `--no-log-file` | Disabled | Write miner output to `/opt/xmrig/xmrig.log` (off by default to avoid extra disk writes; `journalctl -u xmrig -f` always works). |
-| `--version <TAG>` | `latest` | Pin a specific release tag (e.g. `v6.27.1`) instead of auto-detecting latest. |
+| `--version <TAG>` | `latest` | Pin a specific release tag (e.g. `v6.27.3`) instead of auto-detecting latest. |
+| `--rebench` | Off | Clear cached `algo-perf` scores during install/upgrade to force a fresh benchmark calibration. |
+| `--randomx-prefetch-mode <0-3>` | XMRig default (`1`) | RandomX scratchpad prefetch mode (`0=off`, `1=prefetcht0`, `2=prefetchnta`, `3=mov`). |
 | `-y` / `--non-interactive` | Off | Skip all runtime prompts and use defaults/CLI flags (ideal for SSH loops). |
 | `--uninstall` | Off | Completely remove XMRig, systemd service, sysctl/MSR configs, and free Huge Pages. |
 

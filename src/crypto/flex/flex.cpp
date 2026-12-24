@@ -25,6 +25,7 @@ extern "C" {
 #include "../ghostrider/sph_whirlpool.h"
 #include "../ghostrider/sph_sha2.h"
 #include "../ghostrider/sph_simd_x86.h"
+#include "../ghostrider/sph_simd_avx2.h"
 #include "../ghostrider/sph_simd_arm.h"
 #include "./flex_keccak.h"
 }
@@ -122,6 +123,7 @@ struct FlexCnTable {
 	cn_hash_fun fn2[CN_HASH_FUNC_COUNT];
 	cn_hash_fun fn4[CN_HASH_FUNC_COUNT];
 	bool hwSimd;
+	bool hwAvx2;
 
 	FlexCnTable() {
 		const bool hwAES = Cpu::info()->hasAES();
@@ -131,6 +133,11 @@ struct FlexCnTable {
 		hwSimd = hwAES;
 #else
 		hwSimd = false;
+#endif
+#ifdef XMRIG_GHOSTRIDER_AVX2
+		hwAvx2 = Cpu::info()->hasAVX2();
+#else
+		hwAvx2 = false;
 #endif
 		const CnHash::AlgoVariant av1 = hwAES ? CnHash::AV_SINGLE : CnHash::AV_SINGLE_SOFT;
 		const CnHash::AlgoVariant av2 = hwAES ? CnHash::AV_DOUBLE : CnHash::AV_DOUBLE_SOFT;
@@ -310,11 +317,32 @@ static inline void runCoreHash(uint8_t algo, FlexHashCtx& hctx, const void* in, 
 		sph_echo512_close(&hctx.echo, hash);
 		break;
 	case HAMSI:
+#ifdef XMRIG_GHOSTRIDER_SIMD_ARM64
+		xmrig_hamsi512_neon(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+#else
+#ifdef XMRIG_GHOSTRIDER_SIMD_X86
+		if (hwSimd) {
+			xmrig_hamsi512_sse2(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+			break;
+		}
+#endif
 		sph_hamsi512_init(&hctx.hamsi);
 		sph_hamsi512(&hctx.hamsi, in, size);
 		sph_hamsi512_close(&hctx.hamsi, hash);
+#endif
 		break;
 	case FUGUE:
+#ifdef XMRIG_GHOSTRIDER_SIMD_X86
+		if (hwSimd) {
+			xmrig_fugue512_aesni(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+			break;
+		}
+#elif defined(XMRIG_GHOSTRIDER_AES_ARM64)
+		if (hwSimd) {
+			xmrig_fugue512_arm(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+			break;
+		}
+#endif
 		sph_fugue512_init(&hctx.fugue);
 		sph_fugue512(&hctx.fugue, in, size);
 		sph_fugue512_close(&hctx.fugue, hash);
@@ -383,6 +411,22 @@ void flex_hash_octa(const uint8_t* input, size_t size, uint8_t* output, cryptoni
 	uint8_t selectedCN[N][6] = {};
 	FlexHashCtx hctx;
 
+#ifdef XMRIG_GHOSTRIDER_AVX2
+	if (cnTable.hwAvx2) {
+		xmrig_flex_keccak512_x4_avx2(
+			input + 0 * size, input + 1 * size, input + 2 * size, input + 3 * size, size,
+			reinterpret_cast<uint8_t*>(hashes[0]), reinterpret_cast<uint8_t*>(hashes[1]),
+			reinterpret_cast<uint8_t*>(hashes[2]), reinterpret_cast<uint8_t*>(hashes[3]));
+		xmrig_flex_keccak512_x4_avx2(
+			input + 4 * size, input + 5 * size, input + 6 * size, input + 7 * size, size,
+			reinterpret_cast<uint8_t*>(hashes[4]), reinterpret_cast<uint8_t*>(hashes[5]),
+			reinterpret_cast<uint8_t*>(hashes[6]), reinterpret_cast<uint8_t*>(hashes[7]));
+		for (unsigned int k = 0; k < N; ++k) {
+			getAlgoString(hashes[k], 64, selectedAlgo[k], 14);
+			getAlgoString(hashes[k], 64, selectedCN[k], 6);
+		}
+	} else
+#endif
 	for (unsigned int k = 0; k < N; ++k) {
 		flex_keccak512_init(&hctx.keccak);
 		flex_keccak512(&hctx.keccak, input + k * size, size);
@@ -468,6 +512,18 @@ void flex_hash_octa(const uint8_t* input, size_t size, uint8_t* output, cryptoni
 		}
 	}
 
+#ifdef XMRIG_GHOSTRIDER_AVX2
+	if (cnTable.hwAvx2) {
+		xmrig_flex_keccak256_x4_avx2(
+			reinterpret_cast<const uint8_t*>(hashes[0]), reinterpret_cast<const uint8_t*>(hashes[1]),
+			reinterpret_cast<const uint8_t*>(hashes[2]), reinterpret_cast<const uint8_t*>(hashes[3]), 64,
+			output + 0 * 32, output + 1 * 32, output + 2 * 32, output + 3 * 32);
+		xmrig_flex_keccak256_x4_avx2(
+			reinterpret_cast<const uint8_t*>(hashes[4]), reinterpret_cast<const uint8_t*>(hashes[5]),
+			reinterpret_cast<const uint8_t*>(hashes[6]), reinterpret_cast<const uint8_t*>(hashes[7]), 64,
+			output + 4 * 32, output + 5 * 32, output + 6 * 32, output + 7 * 32);
+	} else
+#endif
 	for (unsigned int k = 0; k < N; ++k) {
 		flex_keccak256_init(&hctx.keccak);
 		flex_keccak256(&hctx.keccak, hashes[k], 64);

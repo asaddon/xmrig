@@ -46,6 +46,7 @@ POOL_SET=0
 RIG_ID_SET=0
 CPU_HINT_SET=0
 WEBUI_SET=0
+REBENCH=0
 NON_INTERACTIVE=0
 UNINSTALL=0
 
@@ -78,6 +79,7 @@ Options:
   --install-dir <PATH>             Custom install directory
   --user                           Install/uninstall user LaunchAgent (run without sudo)
   --version <TAG>                  Pin specific release tag (e.g. v6.27.3; default: latest)
+  --rebench                        Clear cached algo-perf scores to force fresh calibration on upgrade
   -y, --non-interactive            Skip interactive prompts and use defaults/flags
   --uninstall                      Stop service and remove XMRig cleanly
   -h, --help                       Show this help
@@ -109,6 +111,7 @@ while [[ $# -gt 0 ]]; do
     --install-dir)                  INSTALL_DIR="$2"; shift 2 ;;
     --user)                         FORCE_USER_AGENT=1; shift 1 ;;
     --version)                      XMRIG_VERSION="$2"; shift 2 ;;
+    --rebench)                      REBENCH=1; shift 1 ;;
     --uninstall)                    UNINSTALL=1; shift 1 ;;
     -y|--non-interactive)           NON_INTERACTIVE=1; shift 1 ;;
     -h|--help)                      print_usage; exit 0 ;;
@@ -473,6 +476,14 @@ fi
 if [[ ! -s "$INSTALL_DIR/config.json" ]]; then
   echo '{"cpu":{"memory-pool":true}}' > "$INSTALL_DIR/config.json"
 else
+  if [[ "$REBENCH" -eq 1 ]]; then
+    echo "[+] Clearing cached algo-perf scores for fresh benchmark calibration..."
+    if command -v python3 >/dev/null 2>&1; then
+      python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["algo-perf"]={}; open(p,"w").write(json.dumps(d,indent=4)+"\n")' "$INSTALL_DIR/config.json" 2>/dev/null || echo '{"cpu":{"memory-pool":true}}' > "$INSTALL_DIR/config.json"
+    else
+      echo '{"cpu":{"memory-pool":true}}' > "$INSTALL_DIR/config.json"
+    fi
+  fi
   if [[ "$ENABLE_WEBUI" -eq 0 ]]; then
     sed -i '' '/"http": {/,/}/ s/"enabled": true/"enabled": false/' "$INSTALL_DIR/config.json" 2>/dev/null || true
   fi

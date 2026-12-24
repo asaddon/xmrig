@@ -27,7 +27,7 @@
 #include <thread>
 
 
-#if __ARM_FEATURE_CRYPTO
+#if __ARM_FEATURE_CRYPTO || (XMRIG_ARM == 8)
 #   include <sys/auxv.h>
 #   if !defined(XMRIG_OS_FREEBSD)
 #       include <asm/hwcap.h>
@@ -141,8 +141,27 @@ void xmrig::BasicCpuInfo::init_arm()
         FLAG_AES,
         ID_AA64ISAR0_AES_VAL(isar0) >= ID_AA64ISAR0_AES_BASE
     );
+#   ifdef ID_AA64ISAR0_SHA3_VAL
+    m_flags.set(
+        FLAG_SHA3,
+        ID_AA64ISAR0_SHA3_VAL(isar0) >= ID_AA64ISAR0_SHA3_IMPL
+    );
+#   endif
 #   else
-    m_flags.set(FLAG_AES, getauxval(AT_HWCAP) & HWCAP_AES);
+    const unsigned long hwcap = getauxval(AT_HWCAP);
+    m_flags.set(FLAG_AES, (hwcap & HWCAP_AES) != 0);
+#   ifdef HWCAP_SHA3
+    m_flags.set(FLAG_SHA3, (hwcap & HWCAP_SHA3) != 0);
+#   elif (XMRIG_ARM == 8)
+    m_flags.set(FLAG_SHA3, (hwcap & (1UL << 17)) != 0);
+#   endif
+#   endif
+#   elif (XMRIG_ARM == 8) && !defined(XMRIG_OS_FREEBSD)
+    const unsigned long hwcap = getauxval(AT_HWCAP);
+#   ifdef HWCAP_SHA3
+    m_flags.set(FLAG_SHA3, (hwcap & HWCAP_SHA3) != 0);
+#   else
+    m_flags.set(FLAG_SHA3, (hwcap & (1UL << 17)) != 0);
 #   endif
 #   endif
 

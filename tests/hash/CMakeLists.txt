@@ -41,6 +41,7 @@ set(HASH_TEST_SOURCES
     ${XMRIG_ROOT}/src/backend/cpu/Cpu.cpp
     ${XMRIG_ROOT}/src/base/crypto/Algorithm.cpp
     ${XMRIG_ROOT}/src/base/crypto/keccak.cpp
+    ${XMRIG_ROOT}/src/base/crypto/keccak_arm_sha3.c
     ${XMRIG_ROOT}/src/base/tools/Chrono.cpp
     ${XMRIG_ROOT}/src/base/tools/String.cpp
     ${XMRIG_ROOT}/src/crypto/argon2/Impl.cpp
@@ -113,6 +114,9 @@ if (XMRIG_ARM)
 
     if (NOT CMAKE_GENERATOR STREQUAL Xcode)
         set_property(SOURCE ${XMRIG_ROOT}/src/crypto/randomx/jit_compiler_a64_static.S PROPERTY LANGUAGE C)
+    endif()
+    if (CMAKE_SIZEOF_VOID_P EQUAL 8 AND (CMAKE_C_COMPILER_ID MATCHES GNU OR CMAKE_C_COMPILER_ID MATCHES Clang))
+        set_source_files_properties(${XMRIG_ROOT}/src/base/crypto/keccak_arm_sha3.c PROPERTIES COMPILE_FLAGS "-O3 -march=armv8.2-a+sha3")
     endif()
 elseif (XMRIG_RISCV)
     list(APPEND HASH_TEST_SOURCES

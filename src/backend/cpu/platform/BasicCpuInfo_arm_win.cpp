@@ -29,4 +29,7 @@ void xmrig::BasicCpuInfo::init_arm()
     RegGetValueA(HKEY_LOCAL_MACHINE, subkey, "ProcessorNameString", RRF_RT_REG_SZ, nullptr, m_brand, &size);
 
     m_flags.set(FLAG_AES, IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE));
+#   ifdef PF_ARM_SHA3_INSTRUCTIONS_AVAILABLE
+    m_flags.set(FLAG_SHA3, IsProcessorFeaturePresent(PF_ARM_SHA3_INSTRUCTIONS_AVAILABLE));
+#   endif
 }

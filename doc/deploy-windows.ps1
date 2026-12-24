@@ -25,6 +25,7 @@ param(
     [string]$InstallDir    = "C:\MoneroOcean",
     [string]$TaskName      = "XMRigMiner",
     [string]$Version       = "latest",
+    [switch]$Rebench,
     [switch]$NonInteractive,
     [switch]$Uninstall
 )
@@ -290,6 +291,10 @@ if (-not (Test-Path $ConfigPath) -or ((Get-Item $ConfigPath).Length -eq 0)) {
     try {
         $RawJson = Get-Content -Path $ConfigPath -Raw
         $UpdatedJson = $RawJson
+        if ($Rebench) {
+            Write-Host "[+] Clearing cached algo-perf scores for fresh benchmark calibration..." -ForegroundColor Yellow
+            $UpdatedJson = [regex]::Replace($UpdatedJson, '("algo-perf"\s*:\s*)\{[^}]*\}', '${1}{}')
+        }
         if (-not $UseWebUI) {
             # Ensure previously saved http.enabled=true is disabled when Web UI is off
             $UpdatedJson = [regex]::Replace($UpdatedJson, '("http"\s*:\s*\{[^}]*?"enabled"\s*:\s*)true', '${1}false')

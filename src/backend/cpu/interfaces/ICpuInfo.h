@@ -86,6 +86,7 @@ public:
         FLAG_CAT_L3,
         FLAG_VM,
         FLAG_RISCV_VECTOR,
+        FLAG_SHA3,
         FLAG_MAX
     };
 

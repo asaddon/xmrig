@@ -80,7 +80,8 @@ Pass parameters directly without prompts:
 | `-EnableLogFile` | Off | Write miner output to `C:\MoneroOcean\xmrig.log` (off by default to avoid continuous disk writes). |
 | `-InstallDir <PATH>` | `C:\MoneroOcean` | Local installation directory. |
 | `-TaskName <NAME>` | `XMRigMiner` | Windows Task Scheduler task name. |
-| `-Version <TAG>` | `latest` | Pin a specific release tag (e.g. `v6.27.1`) instead of latest. |
+| `-Version <TAG>` | `latest` | Pin a specific release tag (e.g. `v6.27.3`) instead of latest. |
+| `-Rebench` | Off | Clear cached `algo-perf` scores during install/upgrade to force a fresh benchmark calibration. |
 | `-NonInteractive` | Off | Skip all prompts and use defaults/parameters. |
 | `-Uninstall` | Off | Completely remove the task, firewall rule, Defender exclusion, and install folder. |
 

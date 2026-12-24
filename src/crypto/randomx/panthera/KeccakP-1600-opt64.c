@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "brg_endian.h"
+#include "base/crypto/keccak_arm_sha3.h"
 
 typedef uint64_t tKeccakLane;
 
@@ -333,6 +334,12 @@ void KeccakP1600_ExtractAndAddBytes(const void *state, const unsigned char *inpu
 
 void KeccakP1600_Permute_12rounds(void *state)
 {
+#if defined(XMRIG_KECCAK_ARM64) && (PLATFORM_BYTE_ORDER == IS_LITTLE_ENDIAN)
+    if (xmrig_has_arm_sha3()) {
+        xmrig_keccakp1600_arm_sha3_12(state);
+        return;
+    }
+#endif
     DECLARE_STATE_VARS;
     LOAD_STATE(state);
     PREPARE_THETA;
@@ -349,6 +356,12 @@ void KeccakP1600_Permute_12rounds(void *state)
 
 void KeccakP1600_Permute_24rounds(void *state)
 {
+#if defined(XMRIG_KECCAK_ARM64) && (PLATFORM_BYTE_ORDER == IS_LITTLE_ENDIAN)
+    if (xmrig_has_arm_sha3()) {
+        xmrig_keccakp1600_arm_sha3_24(state);
+        return;
+    }
+#endif
     DECLARE_STATE_VARS;
     LOAD_STATE(state);
     PREPARE_THETA;

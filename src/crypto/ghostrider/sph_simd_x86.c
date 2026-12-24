@@ -17,6 +17,13 @@
 #include "sph_echo.h"
 #include "sph_shavite.h"
 #include "sph_cubehash.h"
+#include "sph_hamsi_t4.h"
+
+#if defined(_MSC_VER)
+#define XMRIG_SIMD_ALIGN16 __declspec(align(16))
+#else
+#define XMRIG_SIMD_ALIGN16 __attribute__((aligned(16)))
+#endif
 
 /* =========================================================================
  * ECHO-512 (AES-NI + SSE2 BigMixColumns)
@@ -1270,6 +1277,595 @@ void xmrig_simd512_sse2(const uint8_t *data, size_t size, uint8_t *output)
     simd_compress_big_sse2(state, buf, 1);
 
     memcpy(output, state, 64);
+}
+
+/* =========================================================================
+ * Hamsi-512 (SSE2 + SSSE3 + 16 KB L1-resident nibble expansion table)
+ * ========================================================================= */
+
+#define HAMSI_ROTL32_SSE2(x, n) _mm_or_si128(_mm_slli_epi32((x), (n)), _mm_srli_epi32((x), 32 - (n)))
+
+#define HAMSI_SBOX_SSE2(a, b, c, d, ones) do { \
+    __m128i _t = (a); \
+    (a) = _mm_and_si128((a), (c)); \
+    (a) = _mm_xor_si128((a), (d)); \
+    (c) = _mm_xor_si128((c), (b)); \
+    (c) = _mm_xor_si128((c), (a)); \
+    (d) = _mm_or_si128((d), _t); \
+    (d) = _mm_xor_si128((d), (b)); \
+    _t  = _mm_xor_si128(_t, (c)); \
+    (b) = (d); \
+    (d) = _mm_or_si128((d), _t); \
+    (d) = _mm_xor_si128((d), (a)); \
+    (a) = _mm_and_si128((a), (b)); \
+    _t  = _mm_xor_si128(_t, (a)); \
+    (b) = _mm_xor_si128((b), (d)); \
+    (b) = _mm_xor_si128((b), _t); \
+    (a) = (c); \
+    (c) = (b); \
+    (b) = (d); \
+    (d) = _mm_xor_si128(_t, (ones)); \
+} while (0)
+
+#define HAMSI_L_SSE2(a, b, c, d) do { \
+    (a) = HAMSI_ROTL32_SSE2((a), 13); \
+    (c) = HAMSI_ROTL32_SSE2((c), 3); \
+    (b) = _mm_xor_si128((b), _mm_xor_si128((a), (c))); \
+    (d) = _mm_xor_si128((d), _mm_xor_si128((c), _mm_slli_epi32((a), 3))); \
+    (b) = _mm_or_si128(_mm_add_epi32((b), (b)), _mm_srli_epi32((b), 31)); \
+    (d) = HAMSI_ROTL32_SSE2((d), 7); \
+    (a) = _mm_xor_si128((a), _mm_xor_si128((b), (d))); \
+    (c) = _mm_xor_si128((c), _mm_xor_si128((d), _mm_slli_epi32((b), 7))); \
+    (a) = HAMSI_ROTL32_SSE2((a), 5); \
+    (c) = HAMSI_ROTL32_SSE2((c), 22); \
+} while (0)
+
+#define HAMSI_SHUF_PS(a, b, imm) _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(a), _mm_castsi128_ps(b), (imm)))
+
+#define HAMSI_TRANSPOSE4_SSE2(r0, r1, r2, r3, o0, o1, o2, o3) do { \
+    __m128i _u0 = _mm_unpacklo_epi32((r0), (r1)); \
+    __m128i _u1 = _mm_unpackhi_epi32((r0), (r1)); \
+    __m128i _u2 = _mm_unpacklo_epi32((r2), (r3)); \
+    __m128i _u3 = _mm_unpackhi_epi32((r2), (r3)); \
+    (o0) = _mm_unpacklo_epi64(_u0, _u2); \
+    (o1) = _mm_unpackhi_epi64(_u0, _u2); \
+    (o2) = _mm_unpacklo_epi64(_u1, _u3); \
+    (o3) = _mm_unpackhi_epi64(_u1, _u3); \
+} while (0)
+
+XMRIG_SIMD_ALIGN16 static const uint32_t HAMSI_IV512_X86[16] = {
+    0x73746565U, 0x6c706172U, 0x6b204172U, 0x656e6265U,
+    0x72672031U, 0x302c2062U, 0x75732032U, 0x3434362cU,
+    0x20422d33U, 0x30303120U, 0x4c657576U, 0x656e2d48U,
+    0x65766572U, 0x6c65652cU, 0x2042656cU, 0x6769756dU
+};
+
+XMRIG_SIMD_ALIGN16 static const uint32_t HAMSI_ALPHA_N_X86[32] = {
+    0xff00f0f0U, 0xccccaaaaU, 0xf0f0ccccU, 0xff00aaaaU, 0xccccaaaaU, 0xf0f0ff00U, 0xaaaaccccU, 0xf0f0ff00U,
+    0xf0f0ccccU, 0xaaaaff00U, 0xccccff00U, 0xaaaaf0f0U, 0xaaaaf0f0U, 0xff00ccccU, 0xccccf0f0U, 0xff00aaaaU,
+    0xccccaaaaU, 0xff00f0f0U, 0xff00aaaaU, 0xf0f0ccccU, 0xf0f0ff00U, 0xccccaaaaU, 0xf0f0ff00U, 0xaaaaccccU,
+    0xaaaaff00U, 0xf0f0ccccU, 0xaaaaf0f0U, 0xccccff00U, 0xff00ccccU, 0xaaaaf0f0U, 0xff00aaaaU, 0xccccf0f0U
+};
+
+XMRIG_SIMD_ALIGN16 static const uint32_t HAMSI_ALPHA_F_X86[32] = {
+    0xcaf9639cU, 0x0ff0f9c0U, 0x639c0ff0U, 0xcaf9f9c0U, 0x0ff0f9c0U, 0x639ccaf9U, 0xf9c00ff0U, 0x639ccaf9U,
+    0x639c0ff0U, 0xf9c0caf9U, 0x0ff0caf9U, 0xf9c0639cU, 0xf9c0639cU, 0xcaf90ff0U, 0x0ff0639cU, 0xcaf9f9c0U,
+    0x0ff0f9c0U, 0xcaf9639cU, 0xcaf9f9c0U, 0x639c0ff0U, 0x639ccaf9U, 0x0ff0f9c0U, 0x639ccaf9U, 0xf9c00ff0U,
+    0xf9c0caf9U, 0x639c0ff0U, 0xf9c0639cU, 0x0ff0caf9U, 0xcaf90ff0U, 0xf9c0639cU, 0xcaf9f9c0U, 0x0ff0639cU
+};
+
+static inline void hamsi512_block_sse2(__m128i *cv, const uint8_t *buf, const uint32_t *alpha, int rounds)
+{
+    const uint32_t *p = HAMSI512_T4[0][buf[0] >> 4];
+    __m128i mv0 = _mm_load_si128((const __m128i *)(p +  0));
+    __m128i mv1 = _mm_load_si128((const __m128i *)(p +  4));
+    __m128i mv2 = _mm_load_si128((const __m128i *)(p +  8));
+    __m128i mv3 = _mm_load_si128((const __m128i *)(p + 12));
+
+    p = HAMSI512_T4[1][buf[0] & 0x0F];
+    mv0 = _mm_xor_si128(mv0, _mm_load_si128((const __m128i *)(p +  0)));
+    mv1 = _mm_xor_si128(mv1, _mm_load_si128((const __m128i *)(p +  4)));
+    mv2 = _mm_xor_si128(mv2, _mm_load_si128((const __m128i *)(p +  8)));
+    mv3 = _mm_xor_si128(mv3, _mm_load_si128((const __m128i *)(p + 12)));
+
+    for (int i = 1; i < 8; ++i) {
+        unsigned b = buf[i];
+        const uint32_t *hi = HAMSI512_T4[i * 2][b >> 4];
+        const uint32_t *lo = HAMSI512_T4[i * 2 + 1][b & 0x0F];
+        mv0 = _mm_xor_si128(mv0, _mm_xor_si128(_mm_load_si128((const __m128i *)(hi +  0)), _mm_load_si128((const __m128i *)(lo +  0))));
+        mv1 = _mm_xor_si128(mv1, _mm_xor_si128(_mm_load_si128((const __m128i *)(hi +  4)), _mm_load_si128((const __m128i *)(lo +  4))));
+        mv2 = _mm_xor_si128(mv2, _mm_xor_si128(_mm_load_si128((const __m128i *)(hi +  8)), _mm_load_si128((const __m128i *)(lo +  8))));
+        mv3 = _mm_xor_si128(mv3, _mm_xor_si128(_mm_load_si128((const __m128i *)(hi + 12)), _mm_load_si128((const __m128i *)(lo + 12))));
+    }
+
+    __m128i r0a = _mm_unpacklo_epi64(mv0, cv[0]);
+    __m128i r0b = _mm_unpackhi_epi64(mv0, cv[0]);
+    __m128i r1a = _mm_unpacklo_epi64(cv[1], mv1);
+    __m128i r1b = _mm_unpackhi_epi64(cv[1], mv1);
+    __m128i r2a = _mm_unpacklo_epi64(mv2, cv[2]);
+    __m128i r2b = _mm_unpackhi_epi64(mv2, cv[2]);
+    __m128i r3a = _mm_unpacklo_epi64(cv[3], mv3);
+    __m128i r3b = _mm_unpackhi_epi64(cv[3], mv3);
+    const __m128i ones = _mm_set1_epi32(-1);
+
+    for (int r = 0; r < rounds; ++r) {
+        r0a = _mm_xor_si128(r0a, _mm_xor_si128(_mm_load_si128((const __m128i *)(alpha +  0)), _mm_set_epi32(0, 0, r, 0)));
+        r0b = _mm_xor_si128(r0b, _mm_load_si128((const __m128i *)(alpha +  4)));
+        r1a = _mm_xor_si128(r1a, _mm_load_si128((const __m128i *)(alpha +  8)));
+        r1b = _mm_xor_si128(r1b, _mm_load_si128((const __m128i *)(alpha + 12)));
+        r2a = _mm_xor_si128(r2a, _mm_load_si128((const __m128i *)(alpha + 16)));
+        r2b = _mm_xor_si128(r2b, _mm_load_si128((const __m128i *)(alpha + 20)));
+        r3a = _mm_xor_si128(r3a, _mm_load_si128((const __m128i *)(alpha + 24)));
+        r3b = _mm_xor_si128(r3b, _mm_load_si128((const __m128i *)(alpha + 28)));
+
+        HAMSI_SBOX_SSE2(r0a, r1a, r2a, r3a, ones);
+        HAMSI_SBOX_SSE2(r0b, r1b, r2b, r3b, ones);
+
+        __m128i t1a = _mm_alignr_epi8(r1b, r1a, 4);
+        __m128i t1b = _mm_alignr_epi8(r1a, r1b, 4);
+        __m128i t2a = _mm_alignr_epi8(r2b, r2a, 8);
+        __m128i t2b = _mm_alignr_epi8(r2a, r2b, 8);
+        __m128i t3a = _mm_alignr_epi8(r3b, r3a, 12);
+        __m128i t3b = _mm_alignr_epi8(r3a, r3b, 12);
+
+        HAMSI_L_SSE2(r0a, t1a, t2a, t3a);
+        HAMSI_L_SSE2(r0b, t1b, t2b, t3b);
+
+        r1a = _mm_alignr_epi8(t1a, t1b, 12);
+        r1b = _mm_alignr_epi8(t1b, t1a, 12);
+        r2a = _mm_alignr_epi8(t2a, t2b, 8);
+        r2b = _mm_alignr_epi8(t2b, t2a, 8);
+        r3a = _mm_alignr_epi8(t3a, t3b, 4);
+        r3b = _mm_alignr_epi8(t3b, t3a, 4);
+
+        __m128i p0 = HAMSI_SHUF_PS(r0a, r0b, _MM_SHUFFLE(3, 1, 2, 0));
+        __m128i p1 = HAMSI_SHUF_PS(r1a, r1b, _MM_SHUFFLE(2, 0, 3, 1));
+        __m128i p2 = HAMSI_SHUF_PS(r2a, r2b, _MM_SHUFFLE(2, 1, 3, 0));
+        __m128i p3 = HAMSI_SHUF_PS(r3a, r3b, _MM_SHUFFLE(3, 0, 2, 1));
+
+        __m128i qa, qb, qc, qd;
+        HAMSI_TRANSPOSE4_SSE2(p0, p1, p2, p3, qa, qb, qc, qd);
+        HAMSI_L_SSE2(qa, qb, qc, qd);
+        HAMSI_TRANSPOSE4_SSE2(qa, qb, qc, qd, p0, p1, p2, p3);
+
+        r0a = _mm_shuffle_epi32(HAMSI_SHUF_PS(p0, r0a, _MM_SHUFFLE(3, 1, 1, 0)), _MM_SHUFFLE(3, 1, 2, 0));
+        r0b = _mm_shuffle_epi32(HAMSI_SHUF_PS(p0, r0b, _MM_SHUFFLE(2, 0, 3, 2)), _MM_SHUFFLE(1, 3, 0, 2));
+        r1a = _mm_shuffle_epi32(HAMSI_SHUF_PS(p1, r1a, _MM_SHUFFLE(2, 0, 1, 0)), _MM_SHUFFLE(1, 3, 0, 2));
+        r1b = _mm_shuffle_epi32(HAMSI_SHUF_PS(p1, r1b, _MM_SHUFFLE(3, 1, 3, 2)), _MM_SHUFFLE(3, 1, 2, 0));
+        r2a = _mm_shuffle_epi32(HAMSI_SHUF_PS(p2, r2a, _MM_SHUFFLE(2, 1, 1, 0)), _MM_SHUFFLE(1, 3, 2, 0));
+        r2b = _mm_shuffle_epi32(HAMSI_SHUF_PS(p2, r2b, _MM_SHUFFLE(3, 0, 3, 2)), _MM_SHUFFLE(3, 1, 0, 2));
+        r3a = _mm_shuffle_epi32(HAMSI_SHUF_PS(p3, r3a, _MM_SHUFFLE(3, 0, 1, 0)), _MM_SHUFFLE(3, 1, 0, 2));
+        r3b = _mm_shuffle_epi32(HAMSI_SHUF_PS(p3, r3b, _MM_SHUFFLE(2, 1, 3, 2)), _MM_SHUFFLE(1, 3, 2, 0));
+    }
+
+    cv[0] = _mm_xor_si128(cv[0], r0a);
+    cv[1] = _mm_xor_si128(cv[1], r0b);
+    cv[2] = _mm_xor_si128(cv[2], r2a);
+    cv[3] = _mm_xor_si128(cv[3], r2b);
+}
+
+#undef HAMSI_ROTL32_SSE2
+#undef HAMSI_SBOX_SSE2
+#undef HAMSI_L_SSE2
+#undef HAMSI_SHUF_PS
+#undef HAMSI_TRANSPOSE4_SSE2
+
+void xmrig_hamsi512_sse2(const uint8_t *data, size_t size, uint8_t *output)
+{
+    __m128i cv[4];
+    cv[0] = _mm_load_si128((const __m128i *)(HAMSI_IV512_X86 +  0));
+    cv[1] = _mm_load_si128((const __m128i *)(HAMSI_IV512_X86 +  4));
+    cv[2] = _mm_load_si128((const __m128i *)(HAMSI_IV512_X86 +  8));
+    cv[3] = _mm_load_si128((const __m128i *)(HAMSI_IV512_X86 + 12));
+
+    size_t rem = size;
+    const uint8_t *p = data;
+    while (rem >= 8) {
+        hamsi512_block_sse2(cv, p, HAMSI_ALPHA_N_X86, 6);
+        p += 8;
+        rem -= 8;
+    }
+
+    uint8_t partial[8] = { 0 };
+    if (rem > 0) {
+        memcpy(partial, p, rem);
+    }
+    partial[rem] = 0x80;
+    hamsi512_block_sse2(cv, partial, HAMSI_ALPHA_N_X86, 6);
+
+    uint8_t pad[8];
+    store_be64(pad, (uint64_t)size * 8ULL);
+    hamsi512_block_sse2(cv, pad, HAMSI_ALPHA_F_X86, 12);
+
+    const __m128i bswap = _mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3);
+    _mm_storeu_si128((__m128i *)(output +  0), _mm_shuffle_epi8(cv[0], bswap));
+    _mm_storeu_si128((__m128i *)(output + 16), _mm_shuffle_epi8(cv[1], bswap));
+    _mm_storeu_si128((__m128i *)(output + 32), _mm_shuffle_epi8(cv[2], bswap));
+    _mm_storeu_si128((__m128i *)(output + 48), _mm_shuffle_epi8(cv[3], bswap));
+}
+
+/* =========================================================================
+ * Fugue-512 (AES-NI + SSSE3 GF(2^8) Super-Mix + zero-memmove ring buffer)
+ * ========================================================================= */
+
+static inline uint32_t bswap32_u32(uint32_t x)
+{
+    return ((x & 0x000000FFU) << 24)
+         | ((x & 0x0000FF00U) <<  8)
+         | ((x & 0x00FF0000U) >>  8)
+         | ((x & 0xFF000000U) >> 24);
+}
+
+/* Fugue-512 IV pre-encoded in big-endian byte order to match raw input bytes */
+static const uint32_t FUGUE_IV512_BE_X86[16] = {
+    0x7ea50788U, 0x75af16e6U, 0xdbe4d3c5U, 0x27b09aacU,
+    0x17f115d9U, 0x54cceeb6U, 0x0b02e806U, 0xd1ef924aU,
+    0xc9e2c6aaU, 0x9813b2ddU, 0x3858e6caU, 0x3f207f43U,
+    0xe778ea25U, 0xd6dd1f95U, 0x1dd16edaU, 0x67353ee1U
+};
+
+static const uint8_t FUGUE_MOD36_X86[72] = {
+     0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,15,16,17,
+    18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,
+     0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,15,16,17,
+    18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35
+};
+
+static inline __m128i fugue_smix_vec_aesni(__m128i x)
+{
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i poly = _mm_set1_epi8(0x1b);
+    const __m128i inv_sr = _mm_setr_epi8(
+         0, 13, 10,  7,
+         4,  1, 14, 11,
+         8,  5,  2, 15,
+        12,  9,  6,  3
+    );
+    __m128i y1 = _mm_aesenclast_si128(_mm_shuffle_epi8(x, inv_sr), zero);
+    __m128i y2 = gf2_xtime(y1, zero, poly);
+    __m128i y4 = gf2_xtime(y2, zero, poly);
+    __m128i y7 = _mm_xor_si128(_mm_xor_si128(y4, y2), y1);
+
+    const __m128i rot1 = _mm_setr_epi8( 1, 2, 3, 0,  5, 6, 7, 4,  9,10,11, 8, 13,14,15,12);
+    const __m128i rot2 = _mm_setr_epi8( 2, 3, 0, 1,  6, 7, 4, 5, 10,11, 8, 9, 14,15,12,13);
+    const __m128i rot3 = _mm_setr_epi8( 3, 0, 1, 2,  7, 4, 5, 6, 11, 8, 9,10, 15,12,13,14);
+
+    __m128i C = _mm_xor_si128(
+        _mm_xor_si128(y1, _mm_shuffle_epi8(y4, rot1)),
+        _mm_xor_si128(_mm_shuffle_epi8(y7, rot2), _mm_shuffle_epi8(y1, rot3))
+    );
+
+    const __m128i shuf_diag = _mm_setr_epi8(
+         0,  5, 10, 15,
+         4,  9, 14,  3,
+         8, 13,  2,  7,
+        12,  1,  6, 11
+    );
+    __m128i C_diag = _mm_shuffle_epi8(C, shuf_diag);
+
+    const __m128i shuf_y_diag = _mm_setr_epi8(
+        0, 5, 10, 15,  0, 5, 10, 15,  0, 5, 10, 15,  0, 5, 10, 15
+    );
+    __m128i c1 = _mm_xor_si128(y1, _mm_shuffle_epi32(y1, _MM_SHUFFLE(1, 0, 3, 2)));
+    c1 = _mm_xor_si128(c1, _mm_shuffle_epi32(c1, _MM_SHUFFLE(2, 3, 0, 1)));
+    __m128i s1 = _mm_xor_si128(c1, _mm_shuffle_epi8(y1, shuf_y_diag));
+    __m128i s2 = gf2_xtime(s1, zero, poly);
+    __m128i s4 = gf2_xtime(s2, zero, poly);
+    __m128i s7 = _mm_xor_si128(_mm_xor_si128(s4, s2), s1);
+
+    __m128i s74 = _mm_unpacklo_epi32(s7, s4);
+    __m128i R   = _mm_unpacklo_epi64(s1, s74);
+
+    return _mm_xor_si128(C_diag, R);
+}
+
+#define FUGUE_S(off) S[FUGUE_MOD36_X86[b + (off)]]
+
+static inline void fugue_smix_at_aesni(uint32_t *S, unsigned b)
+{
+    uint32_t tmp[4] = { FUGUE_S(0), FUGUE_S(1), FUGUE_S(2), FUGUE_S(3) };
+    __m128i v = fugue_smix_vec_aesni(_mm_loadu_si128((const __m128i *)tmp));
+    _mm_storeu_si128((__m128i *)tmp, v);
+    FUGUE_S(0) = tmp[0];
+    FUGUE_S(1) = tmp[1];
+    FUGUE_S(2) = tmp[2];
+    FUGUE_S(3) = tmp[3];
+}
+
+static inline void fugue512_round_word_aesni(uint32_t *S, unsigned *bp, uint32_t q)
+{
+    unsigned b = *bp;
+    FUGUE_S(22) ^= FUGUE_S(0);
+    FUGUE_S(0)   = q;
+    FUGUE_S(8)  ^= q;
+    FUGUE_S(1)  ^= FUGUE_S(24);
+    FUGUE_S(4)  ^= FUGUE_S(27);
+    FUGUE_S(7)  ^= FUGUE_S(30);
+
+    for (int sub = 0; sub < 4; ++sub) {
+        b = (b >= 3) ? (b - 3) : (b + 33);
+        FUGUE_S(0)  ^= FUGUE_S(4);  FUGUE_S(1)  ^= FUGUE_S(5);  FUGUE_S(2)  ^= FUGUE_S(6);
+        FUGUE_S(18) ^= FUGUE_S(4);  FUGUE_S(19) ^= FUGUE_S(5);  FUGUE_S(20) ^= FUGUE_S(6);
+        fugue_smix_at_aesni(S, b);
+    }
+    *bp = b;
+}
+
+void xmrig_fugue512_aesni(const uint8_t *data, size_t size, uint8_t *output)
+{
+    uint32_t S[36];
+    memset(S, 0, 20 * sizeof(uint32_t));
+    memcpy(S + 20, FUGUE_IV512_BE_X86, 16 * sizeof(uint32_t));
+    unsigned b = 0;
+
+    size_t i = 0;
+    for (; i + 4 <= size; i += 4) {
+        uint32_t q;
+        memcpy(&q, data + i, 4);
+        fugue512_round_word_aesni(S, &b, q);
+    }
+    if (i < size) {
+        uint8_t tail[4] = { 0, 0, 0, 0 };
+        memcpy(tail, data + i, size - i);
+        uint32_t q;
+        memcpy(&q, tail, 4);
+        fugue512_round_word_aesni(S, &b, q);
+    }
+    uint64_t bitlen = (uint64_t)size * 8ULL;
+    fugue512_round_word_aesni(S, &b, bswap32_u32((uint32_t)(bitlen >> 32)));
+    fugue512_round_word_aesni(S, &b, bswap32_u32((uint32_t)(bitlen)));
+
+    for (int r = 0; r < 32; ++r) {
+        b = (b >= 3) ? (b - 3) : (b + 33);
+        FUGUE_S(0)  ^= FUGUE_S(4);  FUGUE_S(1)  ^= FUGUE_S(5);  FUGUE_S(2)  ^= FUGUE_S(6);
+        FUGUE_S(18) ^= FUGUE_S(4);  FUGUE_S(19) ^= FUGUE_S(5);  FUGUE_S(20) ^= FUGUE_S(6);
+        fugue_smix_at_aesni(S, b);
+    }
+
+    for (int r = 0; r < 13; ++r) {
+        uint32_t s0 = FUGUE_S(0);
+        FUGUE_S(4) ^= s0; FUGUE_S(9) ^= s0; FUGUE_S(18) ^= s0; FUGUE_S(27) ^= s0;
+        b = (b >= 9) ? (b - 9) : (b + 27);
+        fugue_smix_at_aesni(S, b);
+
+        s0 = FUGUE_S(0);
+        FUGUE_S(4) ^= s0; FUGUE_S(10) ^= s0; FUGUE_S(18) ^= s0; FUGUE_S(27) ^= s0;
+        b = (b >= 9) ? (b - 9) : (b + 27);
+        fugue_smix_at_aesni(S, b);
+
+        s0 = FUGUE_S(0);
+        FUGUE_S(4) ^= s0; FUGUE_S(10) ^= s0; FUGUE_S(19) ^= s0; FUGUE_S(27) ^= s0;
+        b = (b >= 9) ? (b - 9) : (b + 27);
+        fugue_smix_at_aesni(S, b);
+
+        s0 = FUGUE_S(0);
+        FUGUE_S(4) ^= s0; FUGUE_S(10) ^= s0; FUGUE_S(19) ^= s0; FUGUE_S(28) ^= s0;
+        b = (b >= 8) ? (b - 8) : (b + 28);
+        fugue_smix_at_aesni(S, b);
+    }
+
+    uint32_t s0 = FUGUE_S(0);
+    FUGUE_S(4) ^= s0; FUGUE_S(9) ^= s0; FUGUE_S(18) ^= s0; FUGUE_S(27) ^= s0;
+
+    uint32_t out_w[16] = {
+        FUGUE_S( 1), FUGUE_S( 2), FUGUE_S( 3), FUGUE_S( 4),
+        FUGUE_S( 9), FUGUE_S(10), FUGUE_S(11), FUGUE_S(12),
+        FUGUE_S(18), FUGUE_S(19), FUGUE_S(20), FUGUE_S(21),
+        FUGUE_S(27), FUGUE_S(28), FUGUE_S(29), FUGUE_S(30)
+    };
+    memcpy(output, out_w, 64);
+}
+
+#undef FUGUE_S
+
+/* =========================================================================
+ * JH-512 (8x128-bit bit-sliced SSE2 + SSSE3)
+ * ========================================================================= */
+
+#define JH_C64_X86(x) ( \
+    (((uint64_t)(x) >> 56) & 0x00000000000000FFULL) | \
+    (((uint64_t)(x) >> 40) & 0x000000000000FF00ULL) | \
+    (((uint64_t)(x) >> 24) & 0x0000000000FF0000ULL) | \
+    (((uint64_t)(x) >>  8) & 0x00000000FF000000ULL) | \
+    (((uint64_t)(x) <<  8) & 0x000000FF00000000ULL) | \
+    (((uint64_t)(x) << 24) & 0x0000FF0000000000ULL) | \
+    (((uint64_t)(x) << 40) & 0x00FF000000000000ULL) | \
+    (((uint64_t)(x) << 56) & 0xFF00000000000000ULL) )
+
+XMRIG_SIMD_ALIGN16 static const uint64_t JH_C_X86[168] = {
+    JH_C64_X86(0x72d5dea2df15f867ULL), JH_C64_X86(0x7b84150ab7231557ULL), JH_C64_X86(0x81abd6904d5a87f6ULL), JH_C64_X86(0x4e9f4fc5c3d12b40ULL),
+    JH_C64_X86(0xea983ae05c45fa9cULL), JH_C64_X86(0x03c5d29966b2999aULL), JH_C64_X86(0x660296b4f2bb538aULL), JH_C64_X86(0xb556141a88dba231ULL),
+    JH_C64_X86(0x03a35a5c9a190edbULL), JH_C64_X86(0x403fb20a87c14410ULL), JH_C64_X86(0x1c051980849e951dULL), JH_C64_X86(0x6f33ebad5ee7cddcULL),
+    JH_C64_X86(0x10ba139202bf6b41ULL), JH_C64_X86(0xdc786515f7bb27d0ULL), JH_C64_X86(0x0a2c813937aa7850ULL), JH_C64_X86(0x3f1abfd2410091d3ULL),
+    JH_C64_X86(0x422d5a0df6cc7e90ULL), JH_C64_X86(0xdd629f9c92c097ceULL), JH_C64_X86(0x185ca70bc72b44acULL), JH_C64_X86(0xd1df65d663c6fc23ULL),
+    JH_C64_X86(0x976e6c039ee0b81aULL), JH_C64_X86(0x2105457e446ceca8ULL), JH_C64_X86(0xeef103bb5d8e61faULL), JH_C64_X86(0xfd9697b294838197ULL),
+    JH_C64_X86(0x4a8e8537db03302fULL), JH_C64_X86(0x2a678d2dfb9f6a95ULL), JH_C64_X86(0x8afe7381f8b8696cULL), JH_C64_X86(0x8ac77246c07f4214ULL),
+    JH_C64_X86(0xc5f4158fbdc75ec4ULL), JH_C64_X86(0x75446fa78f11bb80ULL), JH_C64_X86(0x52de75b7aee488bcULL), JH_C64_X86(0x82b8001e98a6a3f4ULL),
+    JH_C64_X86(0x8ef48f33a9a36315ULL), JH_C64_X86(0xaa5f5624d5b7f989ULL), JH_C64_X86(0xb6f1ed207c5ae0fdULL), JH_C64_X86(0x36cae95a06422c36ULL),
+    JH_C64_X86(0xce2935434efe983dULL), JH_C64_X86(0x533af974739a4ba7ULL), JH_C64_X86(0xd0f51f596f4e8186ULL), JH_C64_X86(0x0e9dad81afd85a9fULL),
+    JH_C64_X86(0xa7050667ee34626aULL), JH_C64_X86(0x8b0b28be6eb91727ULL), JH_C64_X86(0x47740726c680103fULL), JH_C64_X86(0xe0a07e6fc67e487bULL),
+    JH_C64_X86(0x0d550aa54af8a4c0ULL), JH_C64_X86(0x91e3e79f978ef19eULL), JH_C64_X86(0x8676728150608dd4ULL), JH_C64_X86(0x7e9e5a41f3e5b062ULL),
+    JH_C64_X86(0xfc9f1fec4054207aULL), JH_C64_X86(0xe3e41a00cef4c984ULL), JH_C64_X86(0x4fd794f59dfa95d8ULL), JH_C64_X86(0x552e7e1124c354a5ULL),
+    JH_C64_X86(0x5bdf7228bdfe6e28ULL), JH_C64_X86(0x78f57fe20fa5c4b2ULL), JH_C64_X86(0x05897cefee49d32eULL), JH_C64_X86(0x447e9385eb28597fULL),
+    JH_C64_X86(0x705f6937b324314aULL), JH_C64_X86(0x5e8628f11dd6e465ULL), JH_C64_X86(0xc71b770451b920e7ULL), JH_C64_X86(0x74fe43e823d4878aULL),
+    JH_C64_X86(0x7d29e8a3927694f2ULL), JH_C64_X86(0xddcb7a099b30d9c1ULL), JH_C64_X86(0x1d1b30fb5bdc1be0ULL), JH_C64_X86(0xda24494ff29c82bfULL),
+    JH_C64_X86(0xa4e7ba31b470bfffULL), JH_C64_X86(0x0d324405def8bc48ULL), JH_C64_X86(0x3baefc3253bbd339ULL), JH_C64_X86(0x459fc3c1e0298ba0ULL),
+    JH_C64_X86(0xe5c905fdf7ae090fULL), JH_C64_X86(0x947034124290f134ULL), JH_C64_X86(0xa271b701e344ed95ULL), JH_C64_X86(0xe93b8e364f2f984aULL),
+    JH_C64_X86(0x88401d63a06cf615ULL), JH_C64_X86(0x47c1444b8752afffULL), JH_C64_X86(0x7ebb4af1e20ac630ULL), JH_C64_X86(0x4670b6c5cc6e8ce6ULL),
+    JH_C64_X86(0xa4d5a456bd4fca00ULL), JH_C64_X86(0xda9d844bc83e18aeULL), JH_C64_X86(0x7357ce453064d1adULL), JH_C64_X86(0xe8a6ce68145c2567ULL),
+    JH_C64_X86(0xa3da8cf2cb0ee116ULL), JH_C64_X86(0x33e906589a94999aULL), JH_C64_X86(0x1f60b220c26f847bULL), JH_C64_X86(0xd1ceac7fa0d18518ULL),
+    JH_C64_X86(0x32595ba18ddd19d3ULL), JH_C64_X86(0x509a1cc0aaa5b446ULL), JH_C64_X86(0x9f3d6367e4046bbaULL), JH_C64_X86(0xf6ca19ab0b56ee7eULL),
+    JH_C64_X86(0x1fb179eaa9282174ULL), JH_C64_X86(0xe9bdf7353b3651eeULL), JH_C64_X86(0x1d57ac5a7550d376ULL), JH_C64_X86(0x3a46c2fea37d7001ULL),
+    JH_C64_X86(0xf735c1af98a4d842ULL), JH_C64_X86(0x78edec209e6b6779ULL), JH_C64_X86(0x41836315ea3adba8ULL), JH_C64_X86(0xfac33b4d32832c83ULL),
+    JH_C64_X86(0xa7403b1f1c2747f3ULL), JH_C64_X86(0x5940f034b72d769aULL), JH_C64_X86(0xe73e4e6cd2214ffdULL), JH_C64_X86(0xb8fd8d39dc5759efULL),
+    JH_C64_X86(0x8d9b0c492b49ebdaULL), JH_C64_X86(0x5ba2d74968f3700dULL), JH_C64_X86(0x7d3baed07a8d5584ULL), JH_C64_X86(0xf5a5e9f0e4f88e65ULL),
+    JH_C64_X86(0xa0b8a2f436103b53ULL), JH_C64_X86(0x0ca8079e753eec5aULL), JH_C64_X86(0x9168949256e8884fULL), JH_C64_X86(0x5bb05c55f8babc4cULL),
+    JH_C64_X86(0xe3bb3b99f387947bULL), JH_C64_X86(0x75daf4d6726b1c5dULL), JH_C64_X86(0x64aeac28dc34b36dULL), JH_C64_X86(0x6c34a550b828db71ULL),
+    JH_C64_X86(0xf861e2f2108d512aULL), JH_C64_X86(0xe3db643359dd75fcULL), JH_C64_X86(0x1cacbcf143ce3fa2ULL), JH_C64_X86(0x67bbd13c02e843b0ULL),
+    JH_C64_X86(0x330a5bca8829a175ULL), JH_C64_X86(0x7f34194db416535cULL), JH_C64_X86(0x923b94c30e794d1eULL), JH_C64_X86(0x797475d7b6eeaf3fULL),
+    JH_C64_X86(0xeaa8d4f7be1a3921ULL), JH_C64_X86(0x5cf47e094c232751ULL), JH_C64_X86(0x26a32453ba323cd2ULL), JH_C64_X86(0x44a3174a6da6d5adULL),
+    JH_C64_X86(0xb51d3ea6aff2c908ULL), JH_C64_X86(0x83593d98916b3c56ULL), JH_C64_X86(0x4cf87ca17286604dULL), JH_C64_X86(0x46e23ecc086ec7f6ULL),
+    JH_C64_X86(0x2f9833b3b1bc765eULL), JH_C64_X86(0x2bd666a5efc4e62aULL), JH_C64_X86(0x06f4b6e8bec1d436ULL), JH_C64_X86(0x74ee8215bcef2163ULL),
+    JH_C64_X86(0xfdc14e0df453c969ULL), JH_C64_X86(0xa77d5ac406585826ULL), JH_C64_X86(0x7ec1141606e0fa16ULL), JH_C64_X86(0x7e90af3d28639d3fULL),
+    JH_C64_X86(0xd2c9f2e3009bd20cULL), JH_C64_X86(0x5faace30b7d40c30ULL), JH_C64_X86(0x742a5116f2e03298ULL), JH_C64_X86(0x0deb30d8e3cef89aULL),
+    JH_C64_X86(0x4bc59e7bb5f17992ULL), JH_C64_X86(0xff51e66e048668d3ULL), JH_C64_X86(0x9b234d57e6966731ULL), JH_C64_X86(0xcce6a6f3170a7505ULL),
+    JH_C64_X86(0xb17681d913326cceULL), JH_C64_X86(0x3c175284f805a262ULL), JH_C64_X86(0xf42bcbb378471547ULL), JH_C64_X86(0xff46548223936a48ULL),
+    JH_C64_X86(0x38df58074e5e6565ULL), JH_C64_X86(0xf2fc7c89fc86508eULL), JH_C64_X86(0x31702e44d00bca86ULL), JH_C64_X86(0xf04009a23078474eULL),
+    JH_C64_X86(0x65a0ee39d1f73883ULL), JH_C64_X86(0xf75ee937e42c3abdULL), JH_C64_X86(0x2197b2260113f86fULL), JH_C64_X86(0xa344edd1ef9fdee7ULL),
+    JH_C64_X86(0x8ba0df15762592d9ULL), JH_C64_X86(0x3c85f7f612dc42beULL), JH_C64_X86(0xd8a7ec7cab27b07eULL), JH_C64_X86(0x538d7ddaaa3ea8deULL),
+    JH_C64_X86(0xaa25ce93bd0269d8ULL), JH_C64_X86(0x5af643fd1a7308f9ULL), JH_C64_X86(0xc05fefda174a19a5ULL), JH_C64_X86(0x974d66334cfd216aULL),
+    JH_C64_X86(0x35b49831db411570ULL), JH_C64_X86(0xea1e0fbbedcd549bULL), JH_C64_X86(0x9ad063a151974072ULL), JH_C64_X86(0xf6759dbf91476fe2ULL)
+};
+
+XMRIG_SIMD_ALIGN16 static const uint64_t JH_IV512_X86[16] = {
+    JH_C64_X86(0x6fd14b963e00aa17ULL), JH_C64_X86(0x636a2e057a15d543ULL),
+    JH_C64_X86(0x8a225e8d0c97ef0bULL), JH_C64_X86(0xe9341259f2b3c361ULL),
+    JH_C64_X86(0x891da0c1536f801eULL), JH_C64_X86(0x2aa9056bea2b6d80ULL),
+    JH_C64_X86(0x588eccdb2075baa6ULL), JH_C64_X86(0xa90f3a76baf83bf7ULL),
+    JH_C64_X86(0x0169e60541e34a69ULL), JH_C64_X86(0x46b58a8e2e6fe65aULL),
+    JH_C64_X86(0x1047a7d0c1843c24ULL), JH_C64_X86(0x3b6e71b12d5ac199ULL),
+    JH_C64_X86(0xcf57f6ec9db1f856ULL), JH_C64_X86(0xa706887c5716b156ULL),
+    JH_C64_X86(0xe3c2fcdfe68517fbULL), JH_C64_X86(0x545a4678cc8cdd4bULL)
+};
+
+#undef JH_C64_X86
+
+#define JH_S_SSE2(x0, x1, x2, x3, cv, ones) do { \
+    __m128i _c = (cv); \
+    (x3) = _mm_xor_si128((x3), (ones)); \
+    (x0) = _mm_xor_si128((x0), _mm_andnot_si128((x2), _c)); \
+    __m128i _tmp = _mm_xor_si128(_c, _mm_and_si128((x0), (x1))); \
+    (x0) = _mm_xor_si128((x0), _mm_and_si128((x2), (x3))); \
+    (x3) = _mm_xor_si128((x3), _mm_andnot_si128((x1), (x2))); \
+    (x1) = _mm_xor_si128((x1), _mm_and_si128((x0), (x2))); \
+    (x2) = _mm_xor_si128((x2), _mm_andnot_si128((x3), (x0))); \
+    (x0) = _mm_xor_si128((x0), _mm_or_si128((x1), (x3))); \
+    (x3) = _mm_xor_si128((x3), _mm_and_si128((x1), (x2))); \
+    (x1) = _mm_xor_si128((x1), _mm_and_si128(_tmp, (x0))); \
+    (x2) = _mm_xor_si128((x2), _tmp); \
+} while (0)
+
+#define JH_L_SSE2(x0, x1, x2, x3, x4, x5, x6, x7) do { \
+    (x4) = _mm_xor_si128((x4), (x1)); \
+    (x5) = _mm_xor_si128((x5), (x2)); \
+    (x6) = _mm_xor_si128((x6), _mm_xor_si128((x3), (x0))); \
+    (x7) = _mm_xor_si128((x7), (x0)); \
+    (x0) = _mm_xor_si128((x0), (x5)); \
+    (x1) = _mm_xor_si128((x1), (x6)); \
+    (x2) = _mm_xor_si128((x2), _mm_xor_si128((x7), (x4))); \
+    (x3) = _mm_xor_si128((x3), (x4)); \
+} while (0)
+
+#define JH_WZ_SSE2(x, mask, n) do { \
+    __m128i _m = (mask); \
+    __m128i _t = _mm_slli_epi64(_mm_and_si128((x), _m), (n)); \
+    (x) = _mm_or_si128(_mm_and_si128(_mm_srli_epi64((x), (n)), _m), _t); \
+} while (0)
+
+#define JH_W0_SSE2(x) JH_WZ_SSE2(x, m55, 1)
+#define JH_W1_SSE2(x) JH_WZ_SSE2(x, m33, 2)
+#define JH_W2_SSE2(x) JH_WZ_SSE2(x, m0f, 4)
+#define JH_W3_SSE2(x) (x) = _mm_shuffle_epi8((x), shuf_w3)
+#define JH_W4_SSE2(x) (x) = _mm_shuffle_epi8((x), shuf_w4)
+#define JH_W5_SSE2(x) (x) = _mm_shuffle_epi32((x), _MM_SHUFFLE(2, 3, 0, 1))
+#define JH_W6_SSE2(x) (x) = _mm_shuffle_epi32((x), _MM_SHUFFLE(1, 0, 3, 2))
+
+#define JH_ROUND_SSE2(r, wn) do { \
+    JH_S_SSE2(h0, h2, h4, h6, _mm_load_si128((const __m128i *)(JH_C_X86 + (r) * 4)), ones); \
+    JH_S_SSE2(h1, h3, h5, h7, _mm_load_si128((const __m128i *)(JH_C_X86 + (r) * 4 + 2)), ones); \
+    JH_L_SSE2(h0, h2, h4, h6, h1, h3, h5, h7); \
+    JH_W##wn##_SSE2(h1); \
+    JH_W##wn##_SSE2(h3); \
+    JH_W##wn##_SSE2(h5); \
+    JH_W##wn##_SSE2(h7); \
+} while (0)
+
+static inline void jh512_block_sse2(__m128i *H, const uint8_t *buf)
+{
+    __m128i m0 = _mm_loadu_si128((const __m128i *)(buf +  0));
+    __m128i m1 = _mm_loadu_si128((const __m128i *)(buf + 16));
+    __m128i m2 = _mm_loadu_si128((const __m128i *)(buf + 32));
+    __m128i m3 = _mm_loadu_si128((const __m128i *)(buf + 48));
+
+    __m128i h0 = _mm_xor_si128(H[0], m0);
+    __m128i h1 = _mm_xor_si128(H[1], m1);
+    __m128i h2 = _mm_xor_si128(H[2], m2);
+    __m128i h3 = _mm_xor_si128(H[3], m3);
+    __m128i h4 = H[4], h5 = H[5], h6 = H[6], h7 = H[7];
+
+    const __m128i ones    = _mm_set1_epi32(-1);
+    const __m128i m55     = _mm_set1_epi8(0x55);
+    const __m128i m33     = _mm_set1_epi8(0x33);
+    const __m128i m0f     = _mm_set1_epi8(0x0F);
+    const __m128i shuf_w3 = _mm_set_epi8(14, 15, 12, 13, 10, 11, 8, 9, 6, 7, 4, 5, 2, 3, 0, 1);
+    const __m128i shuf_w4 = _mm_set_epi8(13, 12, 15, 14, 9, 8, 11, 10, 5, 4, 7, 6, 1, 0, 3, 2);
+
+    for (unsigned r = 0; r < 42; r += 7) {
+        JH_ROUND_SSE2(r + 0, 0);
+        JH_ROUND_SSE2(r + 1, 1);
+        JH_ROUND_SSE2(r + 2, 2);
+        JH_ROUND_SSE2(r + 3, 3);
+        JH_ROUND_SSE2(r + 4, 4);
+        JH_ROUND_SSE2(r + 5, 5);
+        JH_ROUND_SSE2(r + 6, 6);
+    }
+
+    H[0] = h0;
+    H[1] = h1;
+    H[2] = h2;
+    H[3] = h3;
+    H[4] = _mm_xor_si128(h4, m0);
+    H[5] = _mm_xor_si128(h5, m1);
+    H[6] = _mm_xor_si128(h6, m2);
+    H[7] = _mm_xor_si128(h7, m3);
+}
+
+#undef JH_S_SSE2
+#undef JH_L_SSE2
+#undef JH_WZ_SSE2
+#undef JH_W0_SSE2
+#undef JH_W1_SSE2
+#undef JH_W2_SSE2
+#undef JH_W3_SSE2
+#undef JH_W4_SSE2
+#undef JH_W5_SSE2
+#undef JH_W6_SSE2
+#undef JH_ROUND_SSE2
+
+void xmrig_jh512_sse2(const uint8_t *data, size_t size, uint8_t *output)
+{
+    __m128i H[8];
+    for (int i = 0; i < 8; ++i) {
+        H[i] = _mm_load_si128((const __m128i *)(JH_IV512_X86 + i * 2));
+    }
+
+    size_t rem = size;
+    const uint8_t *p = data;
+    while (rem >= 64) {
+        jh512_block_sse2(H, p);
+        p += 64;
+        rem -= 64;
+    }
+
+    uint8_t pad[128];
+    if (rem == 0) {
+        memset(pad, 0, 64);
+        pad[0] = 0x80;
+        store_be64(pad + 56, (uint64_t)size * 8ULL);
+        jh512_block_sse2(H, pad);
+    } else {
+        memset(pad, 0, 128);
+        memcpy(pad, p, rem);
+        pad[rem] = 0x80;
+        store_be64(pad + 120, (uint64_t)size * 8ULL);
+        jh512_block_sse2(H, pad);
+        jh512_block_sse2(H, pad + 64);
+    }
+
+    _mm_storeu_si128((__m128i *)(output +  0), H[4]);
+    _mm_storeu_si128((__m128i *)(output + 16), H[5]);
+    _mm_storeu_si128((__m128i *)(output + 32), H[6]);
+    _mm_storeu_si128((__m128i *)(output + 48), H[7]);
 }
 
 #else

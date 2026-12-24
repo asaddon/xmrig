@@ -4,6 +4,7 @@ set(HEADERS_BASE
     src/base/crypto/Algorithm.h
     src/base/crypto/Coin.h
     src/base/crypto/keccak.h
+    src/base/crypto/keccak_arm_sha3.h
     src/base/crypto/sha3.h
     src/base/io/Async.h
     src/base/io/Console.h
@@ -93,6 +94,7 @@ set(SOURCES_BASE
     src/base/crypto/Algorithm.cpp
     src/base/crypto/Coin.cpp
     src/base/crypto/keccak.cpp
+    src/base/crypto/keccak_arm_sha3.c
     src/base/crypto/sha3.cpp
     src/base/io/Async.cpp
     src/base/io/Console.cpp
@@ -279,4 +281,8 @@ if (WITH_RANDOMX AND WITH_BENCHMARK)
         )
 else()
     remove_definitions(/DXMRIG_FEATURE_BENCHMARK)
+endif()
+
+if (XMRIG_ARM AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND (CMAKE_C_COMPILER_ID MATCHES GNU OR CMAKE_C_COMPILER_ID MATCHES Clang))
+    set_source_files_properties(src/base/crypto/keccak_arm_sha3.c PROPERTIES COMPILE_FLAGS "-O3 -march=armv8.2-a+sha3")
 endif()

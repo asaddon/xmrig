@@ -104,6 +104,7 @@ curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-mac
 | `--install-dir <PATH>` | `/opt/xmrig` (root) or `~/.local/share/xmrig` (user) | Custom installation directory. |
 | `--user` | Auto | Explicitly target user `LaunchAgent` scope (run without `sudo`). |
 | `--version <TAG>` | `latest` | Pin a specific GitHub release tag (e.g. `v6.27.3`). |
+| `--rebench` | Off | Clear cached `algo-perf` scores during install/upgrade to force a fresh benchmark calibration. |
 | `-y`, `--non-interactive` | Off | Skip all prompts and use defaults/flags. |
 | `--uninstall` | Off | Stop and unload the launchd service, remove firewall rule, and delete the install folder. |
 

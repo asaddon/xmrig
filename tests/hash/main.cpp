@@ -18,14 +18,19 @@
 #include "crypto/common/Assembly.h"
 #include "crypto/common/VirtualMemory.h"
 #include "crypto/flex/flex.h"
+#include "crypto/flex/flex_keccak.h"
 #include "crypto/ghostrider/ghostrider.h"
 #include "crypto/ghostrider/sph_cubehash.h"
 #include "crypto/ghostrider/sph_echo.h"
+#include "crypto/ghostrider/sph_fugue.h"
 #include "crypto/ghostrider/sph_groestl.h"
+#include "crypto/ghostrider/sph_hamsi.h"
+#include "crypto/ghostrider/sph_jh.h"
 #include "crypto/ghostrider/sph_luffa.h"
 #include "crypto/ghostrider/sph_shavite.h"
 #include "crypto/ghostrider/sph_simd.h"
 #include "crypto/ghostrider/sph_simd_x86.h"
+#include "crypto/ghostrider/sph_simd_avx2.h"
 #include "crypto/ghostrider/sph_simd_arm.h"
 #include "crypto/randomx/intrin_portable.h"
 #include "crypto/randomx/randomx.h"
@@ -272,8 +277,59 @@ static void verifyGhostRider(TestState &state)
             sph_simd512_close(&simdCtx, ref);
             xmrig_simd512_sse2(input, len, opt);
             state.expect("sph/simd512-sse2", opt, ref, sizeof(ref));
+
+            sph_hamsi512_context hamsiCtx;
+            sph_hamsi512_init(&hamsiCtx);
+            sph_hamsi512(&hamsiCtx, input, len);
+            sph_hamsi512_close(&hamsiCtx, ref);
+            xmrig_hamsi512_sse2(input, len, opt);
+            state.expect("sph/hamsi512-sse2", opt, ref, sizeof(ref));
+
+            sph_fugue512_context fugueCtx;
+            sph_fugue512_init(&fugueCtx);
+            sph_fugue512(&fugueCtx, input, len);
+            sph_fugue512_close(&fugueCtx, ref);
+            xmrig_fugue512_aesni(input, len, opt);
+            state.expect("sph/fugue512-aesni", opt, ref, sizeof(ref));
+
+            sph_jh512_context jhCtx;
+            sph_jh512_init(&jhCtx);
+            sph_jh512(&jhCtx, input, len);
+            sph_jh512_close(&jhCtx, ref);
+            xmrig_jh512_sse2(input, len, opt);
+            state.expect("sph/jh512-sse2", opt, ref, sizeof(ref));
         }
     }
+#ifdef XMRIG_GHOSTRIDER_AVX2
+    if (Cpu::info()->hasAVX2()) {
+        static const size_t klengths[] = { 0, 1, 64, 71, 72, 80, 135, 136, 256 };
+        uint8_t in[4][256];
+        for (int lane = 0; lane < 4; ++lane) {
+            for (size_t i = 0; i < 256; ++i) {
+                in[lane][i] = static_cast<uint8_t>(i * 37 + lane * 53 + 13);
+            }
+        }
+        uint8_t ref512[4][64], opt512[4][64];
+        uint8_t ref256[4][32], opt256[4][32];
+        for (size_t len : klengths) {
+            for (int lane = 0; lane < 4; ++lane) {
+                sph_keccak_context kc;
+                flex_keccak512_init(&kc);
+                flex_keccak512(&kc, in[lane], len);
+                flex_keccak512_close(&kc, ref512[lane]);
+                flex_keccak256_init(&kc);
+                flex_keccak256(&kc, in[lane], len);
+                flex_keccak256_close(&kc, ref256[lane]);
+            }
+            xmrig_flex_keccak512_x4_avx2(in[0], in[1], in[2], in[3], len, opt512[0], opt512[1], opt512[2], opt512[3]);
+            xmrig_flex_keccak256_x4_avx2(in[0], in[1], in[2], in[3], len, opt256[0], opt256[1], opt256[2], opt256[3]);
+            for (int lane = 0; lane < 4; ++lane) {
+                state.expect("flex/keccak512-x4-avx2", opt512[lane], ref512[lane], 64);
+                state.expect("flex/keccak256-x4-avx2", opt256[lane], ref256[lane], 32);
+            }
+        }
+    }
+#endif
 #elif defined(XMRIG_GHOSTRIDER_SIMD_ARM64)
     {
         static const size_t lengths[] = { 0, 1, 31, 32, 64, 80, 109, 110, 119, 120, 127, 128, 129, 256 };
@@ -306,6 +362,20 @@ static void verifyGhostRider(TestState &state)
             xmrig_simd512_neon(input, len, opt);
             state.expect("sph/simd512-neon", opt, ref, sizeof(ref));
 
+            sph_hamsi512_context hamsiCtx;
+            sph_hamsi512_init(&hamsiCtx);
+            sph_hamsi512(&hamsiCtx, input, len);
+            sph_hamsi512_close(&hamsiCtx, ref);
+            xmrig_hamsi512_neon(input, len, opt);
+            state.expect("sph/hamsi512-neon", opt, ref, sizeof(ref));
+
+            sph_jh512_context jhCtx;
+            sph_jh512_init(&jhCtx);
+            sph_jh512(&jhCtx, input, len);
+            sph_jh512_close(&jhCtx, ref);
+            xmrig_jh512_neon(input, len, opt);
+            state.expect("sph/jh512-neon", opt, ref, sizeof(ref));
+
 #ifdef XMRIG_GHOSTRIDER_AES_ARM64
             if (hwAES) {
                 sph_echo512_context echoCtx;
@@ -328,6 +398,13 @@ static void verifyGhostRider(TestState &state)
                 sph_groestl512_close(&groestlCtx, ref);
                 xmrig_groestl512_arm(input, len, opt);
                 state.expect("sph/groestl512-arm", opt, ref, sizeof(ref));
+
+                sph_fugue512_context fugueCtx;
+                sph_fugue512_init(&fugueCtx);
+                sph_fugue512(&fugueCtx, input, len);
+                sph_fugue512_close(&fugueCtx, ref);
+                xmrig_fugue512_arm(input, len, opt);
+                state.expect("sph/fugue512-arm", opt, ref, sizeof(ref));
             }
 #else
             (void)hwAES;

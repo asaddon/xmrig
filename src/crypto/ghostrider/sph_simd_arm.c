@@ -14,6 +14,7 @@
 
 #include "sph_echo.h"
 #include "sph_shavite.h"
+#include "sph_hamsi_t4.h"
 
 static inline uint32_t load_be32_arm(const uint8_t *p)
 {
@@ -26,6 +27,18 @@ static inline void store_be32_arm(uint8_t *p, uint32_t v)
     p[1] = (uint8_t)(v >> 16);
     p[2] = (uint8_t)(v >> 8);
     p[3] = (uint8_t)v;
+}
+
+static inline void store_be64_arm(uint8_t *p, uint64_t v)
+{
+    p[0] = (uint8_t)(v >> 56);
+    p[1] = (uint8_t)(v >> 48);
+    p[2] = (uint8_t)(v >> 40);
+    p[3] = (uint8_t)(v >> 32);
+    p[4] = (uint8_t)(v >> 24);
+    p[5] = (uint8_t)(v >> 16);
+    p[6] = (uint8_t)(v >> 8);
+    p[7] = (uint8_t)v;
 }
 
 static inline void store_le64_arm(uint8_t *p, uint64_t v)
@@ -789,6 +802,446 @@ void xmrig_simd512_neon(const uint8_t *data, size_t size, uint8_t *output)
     memcpy(output, state, 64);
 }
 
+/* =========================================================================
+ * 4. Hamsi-512 (Pure NEON + 16 KB L1-resident nibble expansion table)
+ * ========================================================================= */
+
+#define HAMSI_SBOX_NEON(a, b, c, d) do { \
+    uint32x4_t _t = (a); \
+    (a) = vandq_u32((a), (c)); \
+    (a) = veorq_u32((a), (d)); \
+    (c) = veorq_u32((c), (b)); \
+    (c) = veorq_u32((c), (a)); \
+    (d) = vorrq_u32((d), _t); \
+    (d) = veorq_u32((d), (b)); \
+    _t  = veorq_u32(_t, (c)); \
+    (b) = (d); \
+    (d) = vorrq_u32((d), _t); \
+    (d) = veorq_u32((d), (a)); \
+    (a) = vandq_u32((a), (b)); \
+    _t  = veorq_u32(_t, (a)); \
+    (b) = veorq_u32((b), (d)); \
+    (b) = veorq_u32((b), _t); \
+    (a) = (c); \
+    (c) = (b); \
+    (b) = (d); \
+    (d) = vmvnq_u32(_t); \
+} while (0)
+
+#define HAMSI_L_NEON(a, b, c, d) do { \
+    (a) = ROTL32_NEON((a), 13); \
+    (c) = ROTL32_NEON((c), 3); \
+    (b) = veorq_u32((b), veorq_u32((a), (c))); \
+    (d) = veorq_u32((d), veorq_u32((c), vshlq_n_u32((a), 3))); \
+    (b) = ROTL32_NEON((b), 1); \
+    (d) = ROTL32_NEON((d), 7); \
+    (a) = veorq_u32((a), veorq_u32((b), (d))); \
+    (c) = veorq_u32((c), veorq_u32((d), vshlq_n_u32((b), 7))); \
+    (a) = ROTL32_NEON((a), 5); \
+    (c) = ROTL32_NEON((c), 22); \
+} while (0)
+
+#define HAMSI_TRANSPOSE4_NEON(r0, r1, r2, r3, o0, o1, o2, o3) do { \
+    uint32x4_t _u0 = vzip1q_u32((r0), (r1)); \
+    uint32x4_t _u1 = vzip2q_u32((r0), (r1)); \
+    uint32x4_t _u2 = vzip1q_u32((r2), (r3)); \
+    uint32x4_t _u3 = vzip2q_u32((r2), (r3)); \
+    (o0) = vreinterpretq_u32_u64(vzip1q_u64(vreinterpretq_u64_u32(_u0), vreinterpretq_u64_u32(_u2))); \
+    (o1) = vreinterpretq_u32_u64(vzip2q_u64(vreinterpretq_u64_u32(_u0), vreinterpretq_u64_u32(_u2))); \
+    (o2) = vreinterpretq_u32_u64(vzip1q_u64(vreinterpretq_u64_u32(_u1), vreinterpretq_u64_u32(_u3))); \
+    (o3) = vreinterpretq_u32_u64(vzip2q_u64(vreinterpretq_u64_u32(_u1), vreinterpretq_u64_u32(_u3))); \
+} while (0)
+
+static const uint32_t HAMSI_IV512_ARM[16] = {
+    0x73746565U, 0x6c706172U, 0x6b204172U, 0x656e6265U,
+    0x72672031U, 0x302c2062U, 0x75732032U, 0x3434362cU,
+    0x20422d33U, 0x30303120U, 0x4c657576U, 0x656e2d48U,
+    0x65766572U, 0x6c65652cU, 0x2042656cU, 0x6769756dU
+};
+
+static const uint32_t HAMSI_ALPHA_N_ARM[32] = {
+    0xff00f0f0U, 0xccccaaaaU, 0xf0f0ccccU, 0xff00aaaaU, 0xccccaaaaU, 0xf0f0ff00U, 0xaaaaccccU, 0xf0f0ff00U,
+    0xf0f0ccccU, 0xaaaaff00U, 0xccccff00U, 0xaaaaf0f0U, 0xaaaaf0f0U, 0xff00ccccU, 0xccccf0f0U, 0xff00aaaaU,
+    0xccccaaaaU, 0xff00f0f0U, 0xff00aaaaU, 0xf0f0ccccU, 0xf0f0ff00U, 0xccccaaaaU, 0xf0f0ff00U, 0xaaaaccccU,
+    0xaaaaff00U, 0xf0f0ccccU, 0xaaaaf0f0U, 0xccccff00U, 0xff00ccccU, 0xaaaaf0f0U, 0xff00aaaaU, 0xccccf0f0U
+};
+
+static const uint32_t HAMSI_ALPHA_F_ARM[32] = {
+    0xcaf9639cU, 0x0ff0f9c0U, 0x639c0ff0U, 0xcaf9f9c0U, 0x0ff0f9c0U, 0x639ccaf9U, 0xf9c00ff0U, 0x639ccaf9U,
+    0x639c0ff0U, 0xf9c0caf9U, 0x0ff0caf9U, 0xf9c0639cU, 0xf9c0639cU, 0xcaf90ff0U, 0x0ff0639cU, 0xcaf9f9c0U,
+    0x0ff0f9c0U, 0xcaf9639cU, 0xcaf9f9c0U, 0x639c0ff0U, 0x639ccaf9U, 0x0ff0f9c0U, 0x639ccaf9U, 0xf9c00ff0U,
+    0xf9c0caf9U, 0x639c0ff0U, 0xf9c0639cU, 0x0ff0caf9U, 0xcaf90ff0U, 0xf9c0639cU, 0xcaf9f9c0U, 0x0ff0639cU
+};
+
+static inline void hamsi512_block_neon(uint32x4_t *cv, const uint8_t *buf, const uint32_t *alpha, int rounds)
+{
+    const uint32_t *p = HAMSI512_T4[0][buf[0] >> 4];
+    uint32x4_t mv0 = vld1q_u32(p +  0);
+    uint32x4_t mv1 = vld1q_u32(p +  4);
+    uint32x4_t mv2 = vld1q_u32(p +  8);
+    uint32x4_t mv3 = vld1q_u32(p + 12);
+
+    p = HAMSI512_T4[1][buf[0] & 0x0F];
+    mv0 = veorq_u32(mv0, vld1q_u32(p +  0));
+    mv1 = veorq_u32(mv1, vld1q_u32(p +  4));
+    mv2 = veorq_u32(mv2, vld1q_u32(p +  8));
+    mv3 = veorq_u32(mv3, vld1q_u32(p + 12));
+
+    for (int i = 1; i < 8; ++i) {
+        unsigned b = buf[i];
+        const uint32_t *hi = HAMSI512_T4[i * 2][b >> 4];
+        const uint32_t *lo = HAMSI512_T4[i * 2 + 1][b & 0x0F];
+        mv0 = veorq_u32(mv0, veorq_u32(vld1q_u32(hi +  0), vld1q_u32(lo +  0)));
+        mv1 = veorq_u32(mv1, veorq_u32(vld1q_u32(hi +  4), vld1q_u32(lo +  4)));
+        mv2 = veorq_u32(mv2, veorq_u32(vld1q_u32(hi +  8), vld1q_u32(lo +  8)));
+        mv3 = veorq_u32(mv3, veorq_u32(vld1q_u32(hi + 12), vld1q_u32(lo + 12)));
+    }
+
+    uint32x4_t r0a = vreinterpretq_u32_u64(vzip1q_u64(vreinterpretq_u64_u32(mv0),   vreinterpretq_u64_u32(cv[0])));
+    uint32x4_t r0b = vreinterpretq_u32_u64(vzip2q_u64(vreinterpretq_u64_u32(mv0),   vreinterpretq_u64_u32(cv[0])));
+    uint32x4_t r1a = vreinterpretq_u32_u64(vzip1q_u64(vreinterpretq_u64_u32(cv[1]), vreinterpretq_u64_u32(mv1)));
+    uint32x4_t r1b = vreinterpretq_u32_u64(vzip2q_u64(vreinterpretq_u64_u32(cv[1]), vreinterpretq_u64_u32(mv1)));
+    uint32x4_t r2a = vreinterpretq_u32_u64(vzip1q_u64(vreinterpretq_u64_u32(mv2),   vreinterpretq_u64_u32(cv[2])));
+    uint32x4_t r2b = vreinterpretq_u32_u64(vzip2q_u64(vreinterpretq_u64_u32(mv2),   vreinterpretq_u64_u32(cv[2])));
+    uint32x4_t r3a = vreinterpretq_u32_u64(vzip1q_u64(vreinterpretq_u64_u32(cv[3]), vreinterpretq_u64_u32(mv3)));
+    uint32x4_t r3b = vreinterpretq_u32_u64(vzip2q_u64(vreinterpretq_u64_u32(cv[3]), vreinterpretq_u64_u32(mv3)));
+
+    const uint32x4_t a0 = vld1q_u32(alpha +  0);
+    const uint32x4_t a1 = vld1q_u32(alpha +  4);
+    const uint32x4_t a2 = vld1q_u32(alpha +  8);
+    const uint32x4_t a3 = vld1q_u32(alpha + 12);
+    const uint32x4_t a4 = vld1q_u32(alpha + 16);
+    const uint32x4_t a5 = vld1q_u32(alpha + 20);
+    const uint32x4_t a6 = vld1q_u32(alpha + 24);
+    const uint32x4_t a7 = vld1q_u32(alpha + 28);
+    static const uint32_t RC_STEP_ARR[4] = { 0U, 1U, 0U, 0U };
+    const uint32x4_t rc_step = vld1q_u32(RC_STEP_ARR);
+    uint32x4_t rc_vec = vdupq_n_u32(0);
+
+    for (int r = 0; r < rounds; ++r) {
+        r0a = veorq_u32(r0a, veorq_u32(a0, rc_vec));
+        r0b = veorq_u32(r0b, a1);
+        r1a = veorq_u32(r1a, a2);
+        r1b = veorq_u32(r1b, a3);
+        r2a = veorq_u32(r2a, a4);
+        r2b = veorq_u32(r2b, a5);
+        r3a = veorq_u32(r3a, a6);
+        r3b = veorq_u32(r3b, a7);
+        rc_vec = vaddq_u32(rc_vec, rc_step);
+
+        HAMSI_SBOX_NEON(r0a, r1a, r2a, r3a);
+        HAMSI_SBOX_NEON(r0b, r1b, r2b, r3b);
+
+        uint32x4_t t1a = vextq_u32(r1a, r1b, 1);
+        uint32x4_t t1b = vextq_u32(r1b, r1a, 1);
+        uint32x4_t t2a = vextq_u32(r2a, r2b, 2);
+        uint32x4_t t2b = vextq_u32(r2b, r2a, 2);
+        uint32x4_t t3a = vextq_u32(r3a, r3b, 3);
+        uint32x4_t t3b = vextq_u32(r3b, r3a, 3);
+
+        HAMSI_L_NEON(r0a, t1a, t2a, t3a);
+        HAMSI_L_NEON(r0b, t1b, t2b, t3b);
+
+        r1a = vextq_u32(t1b, t1a, 3);
+        r1b = vextq_u32(t1a, t1b, 3);
+        r2a = vextq_u32(t2b, t2a, 2);
+        r2b = vextq_u32(t2a, t2b, 2);
+        r3a = vextq_u32(t3b, t3a, 1);
+        r3b = vextq_u32(t3a, t3b, 1);
+
+        /* Pack 4 intra-row L calls into one 4-lane NEON L */
+        /* p0 = [s00, s02, s05, s07], p1 = [s09, s0B, s0C, s0E] */
+        /* p2 = [s10, s13, s15, s16], p3 = [s19, s1A, s1C, s1F] */
+        uint32x4_t p0 = vcombine_u32(vget_low_u32(vuzp1q_u32(r0a, r0a)), vget_low_u32(vuzp2q_u32(r0b, r0b)));
+        uint32x4_t p1 = vcombine_u32(vget_low_u32(vuzp2q_u32(r1a, r1a)), vget_low_u32(vuzp1q_u32(r1b, r1b)));
+        uint32x4_t p2 = vdupq_n_u32(0);
+        p2 = vcopyq_laneq_u32(p2, 0, r2a, 0);
+        p2 = vcopyq_laneq_u32(p2, 1, r2a, 3);
+        p2 = vcopyq_laneq_u32(p2, 2, r2b, 1);
+        p2 = vcopyq_laneq_u32(p2, 3, r2b, 2);
+        uint32x4_t p3 = vextq_u32(r3a, r3a, 1);
+        p3 = vcopyq_laneq_u32(p3, 2, r3b, 0);
+        p3 = vcopyq_laneq_u32(p3, 3, r3b, 3);
+
+        uint32x4_t qa, qb, qc, qd;
+        HAMSI_TRANSPOSE4_NEON(p0, p1, p2, p3, qa, qb, qc, qd);
+        HAMSI_L_NEON(qa, qb, qc, qd);
+        HAMSI_TRANSPOSE4_NEON(qa, qb, qc, qd, p0, p1, p2, p3);
+
+        r0a = vcopyq_laneq_u32(r0a, 0, p0, 0);
+        r0a = vcopyq_laneq_u32(r0a, 2, p0, 1);
+        r0b = vcopyq_laneq_u32(r0b, 1, p0, 2);
+        r0b = vcopyq_laneq_u32(r0b, 3, p0, 3);
+
+        r1a = vcopyq_laneq_u32(r1a, 1, p1, 0);
+        r1a = vcopyq_laneq_u32(r1a, 3, p1, 1);
+        r1b = vcopyq_laneq_u32(r1b, 0, p1, 2);
+        r1b = vcopyq_laneq_u32(r1b, 2, p1, 3);
+
+        r2a = vcopyq_laneq_u32(r2a, 0, p2, 0);
+        r2a = vcopyq_laneq_u32(r2a, 3, p2, 1);
+        r2b = vcopyq_laneq_u32(r2b, 1, p2, 2);
+        r2b = vcopyq_laneq_u32(r2b, 2, p2, 3);
+
+        r3a = vcopyq_laneq_u32(r3a, 1, p3, 0);
+        r3a = vcopyq_laneq_u32(r3a, 2, p3, 1);
+        r3b = vcopyq_laneq_u32(r3b, 0, p3, 2);
+        r3b = vcopyq_laneq_u32(r3b, 3, p3, 3);
+    }
+
+    cv[0] = veorq_u32(cv[0], r0a);
+    cv[1] = veorq_u32(cv[1], r0b);
+    cv[2] = veorq_u32(cv[2], r2a);
+    cv[3] = veorq_u32(cv[3], r2b);
+}
+
+#undef HAMSI_SBOX_NEON
+#undef HAMSI_L_NEON
+#undef HAMSI_TRANSPOSE4_NEON
+
+void xmrig_hamsi512_neon(const uint8_t *data, size_t size, uint8_t *output)
+{
+    uint32x4_t cv[4];
+    cv[0] = vld1q_u32(HAMSI_IV512_ARM +  0);
+    cv[1] = vld1q_u32(HAMSI_IV512_ARM +  4);
+    cv[2] = vld1q_u32(HAMSI_IV512_ARM +  8);
+    cv[3] = vld1q_u32(HAMSI_IV512_ARM + 12);
+
+    size_t rem = size;
+    const uint8_t *p = data;
+    while (rem >= 8) {
+        hamsi512_block_neon(cv, p, HAMSI_ALPHA_N_ARM, 6);
+        p += 8;
+        rem -= 8;
+    }
+
+    uint8_t partial[8] = { 0 };
+    if (rem > 0) {
+        memcpy(partial, p, rem);
+    }
+    partial[rem] = 0x80;
+    hamsi512_block_neon(cv, partial, HAMSI_ALPHA_N_ARM, 6);
+
+    uint8_t pad[8];
+    store_be64_arm(pad, (uint64_t)size * 8ULL);
+    hamsi512_block_neon(cv, pad, HAMSI_ALPHA_F_ARM, 12);
+
+    vst1q_u8(output +  0, vrev32q_u8(vreinterpretq_u8_u32(cv[0])));
+    vst1q_u8(output + 16, vrev32q_u8(vreinterpretq_u8_u32(cv[1])));
+    vst1q_u8(output + 32, vrev32q_u8(vreinterpretq_u8_u32(cv[2])));
+    vst1q_u8(output + 48, vrev32q_u8(vreinterpretq_u8_u32(cv[3])));
+}
+
+/* =========================================================================
+ * 5. JH-512 (Pure NEON 8x128-bit bit-sliced)
+ * ========================================================================= */
+
+#define JH_C64_ARM(x) ( \
+    (((uint64_t)(x) >> 56) & 0x00000000000000FFULL) | \
+    (((uint64_t)(x) >> 40) & 0x000000000000FF00ULL) | \
+    (((uint64_t)(x) >> 24) & 0x0000000000FF0000ULL) | \
+    (((uint64_t)(x) >>  8) & 0x00000000FF000000ULL) | \
+    (((uint64_t)(x) <<  8) & 0x000000FF00000000ULL) | \
+    (((uint64_t)(x) << 24) & 0x0000FF0000000000ULL) | \
+    (((uint64_t)(x) << 40) & 0x00FF000000000000ULL) | \
+    (((uint64_t)(x) << 56) & 0xFF00000000000000ULL) )
+
+static const uint64_t JH_C_ARM[168] = {
+    JH_C64_ARM(0x72d5dea2df15f867ULL), JH_C64_ARM(0x7b84150ab7231557ULL), JH_C64_ARM(0x81abd6904d5a87f6ULL), JH_C64_ARM(0x4e9f4fc5c3d12b40ULL),
+    JH_C64_ARM(0xea983ae05c45fa9cULL), JH_C64_ARM(0x03c5d29966b2999aULL), JH_C64_ARM(0x660296b4f2bb538aULL), JH_C64_ARM(0xb556141a88dba231ULL),
+    JH_C64_ARM(0x03a35a5c9a190edbULL), JH_C64_ARM(0x403fb20a87c14410ULL), JH_C64_ARM(0x1c051980849e951dULL), JH_C64_ARM(0x6f33ebad5ee7cddcULL),
+    JH_C64_ARM(0x10ba139202bf6b41ULL), JH_C64_ARM(0xdc786515f7bb27d0ULL), JH_C64_ARM(0x0a2c813937aa7850ULL), JH_C64_ARM(0x3f1abfd2410091d3ULL),
+    JH_C64_ARM(0x422d5a0df6cc7e90ULL), JH_C64_ARM(0xdd629f9c92c097ceULL), JH_C64_ARM(0x185ca70bc72b44acULL), JH_C64_ARM(0xd1df65d663c6fc23ULL),
+    JH_C64_ARM(0x976e6c039ee0b81aULL), JH_C64_ARM(0x2105457e446ceca8ULL), JH_C64_ARM(0xeef103bb5d8e61faULL), JH_C64_ARM(0xfd9697b294838197ULL),
+    JH_C64_ARM(0x4a8e8537db03302fULL), JH_C64_ARM(0x2a678d2dfb9f6a95ULL), JH_C64_ARM(0x8afe7381f8b8696cULL), JH_C64_ARM(0x8ac77246c07f4214ULL),
+    JH_C64_ARM(0xc5f4158fbdc75ec4ULL), JH_C64_ARM(0x75446fa78f11bb80ULL), JH_C64_ARM(0x52de75b7aee488bcULL), JH_C64_ARM(0x82b8001e98a6a3f4ULL),
+    JH_C64_ARM(0x8ef48f33a9a36315ULL), JH_C64_ARM(0xaa5f5624d5b7f989ULL), JH_C64_ARM(0xb6f1ed207c5ae0fdULL), JH_C64_ARM(0x36cae95a06422c36ULL),
+    JH_C64_ARM(0xce2935434efe983dULL), JH_C64_ARM(0x533af974739a4ba7ULL), JH_C64_ARM(0xd0f51f596f4e8186ULL), JH_C64_ARM(0x0e9dad81afd85a9fULL),
+    JH_C64_ARM(0xa7050667ee34626aULL), JH_C64_ARM(0x8b0b28be6eb91727ULL), JH_C64_ARM(0x47740726c680103fULL), JH_C64_ARM(0xe0a07e6fc67e487bULL),
+    JH_C64_ARM(0x0d550aa54af8a4c0ULL), JH_C64_ARM(0x91e3e79f978ef19eULL), JH_C64_ARM(0x8676728150608dd4ULL), JH_C64_ARM(0x7e9e5a41f3e5b062ULL),
+    JH_C64_ARM(0xfc9f1fec4054207aULL), JH_C64_ARM(0xe3e41a00cef4c984ULL), JH_C64_ARM(0x4fd794f59dfa95d8ULL), JH_C64_ARM(0x552e7e1124c354a5ULL),
+    JH_C64_ARM(0x5bdf7228bdfe6e28ULL), JH_C64_ARM(0x78f57fe20fa5c4b2ULL), JH_C64_ARM(0x05897cefee49d32eULL), JH_C64_ARM(0x447e9385eb28597fULL),
+    JH_C64_ARM(0x705f6937b324314aULL), JH_C64_ARM(0x5e8628f11dd6e465ULL), JH_C64_ARM(0xc71b770451b920e7ULL), JH_C64_ARM(0x74fe43e823d4878aULL),
+    JH_C64_ARM(0x7d29e8a3927694f2ULL), JH_C64_ARM(0xddcb7a099b30d9c1ULL), JH_C64_ARM(0x1d1b30fb5bdc1be0ULL), JH_C64_ARM(0xda24494ff29c82bfULL),
+    JH_C64_ARM(0xa4e7ba31b470bfffULL), JH_C64_ARM(0x0d324405def8bc48ULL), JH_C64_ARM(0x3baefc3253bbd339ULL), JH_C64_ARM(0x459fc3c1e0298ba0ULL),
+    JH_C64_ARM(0xe5c905fdf7ae090fULL), JH_C64_ARM(0x947034124290f134ULL), JH_C64_ARM(0xa271b701e344ed95ULL), JH_C64_ARM(0xe93b8e364f2f984aULL),
+    JH_C64_ARM(0x88401d63a06cf615ULL), JH_C64_ARM(0x47c1444b8752afffULL), JH_C64_ARM(0x7ebb4af1e20ac630ULL), JH_C64_ARM(0x4670b6c5cc6e8ce6ULL),
+    JH_C64_ARM(0xa4d5a456bd4fca00ULL), JH_C64_ARM(0xda9d844bc83e18aeULL), JH_C64_ARM(0x7357ce453064d1adULL), JH_C64_ARM(0xe8a6ce68145c2567ULL),
+    JH_C64_ARM(0xa3da8cf2cb0ee116ULL), JH_C64_ARM(0x33e906589a94999aULL), JH_C64_ARM(0x1f60b220c26f847bULL), JH_C64_ARM(0xd1ceac7fa0d18518ULL),
+    JH_C64_ARM(0x32595ba18ddd19d3ULL), JH_C64_ARM(0x509a1cc0aaa5b446ULL), JH_C64_ARM(0x9f3d6367e4046bbaULL), JH_C64_ARM(0xf6ca19ab0b56ee7eULL),
+    JH_C64_ARM(0x1fb179eaa9282174ULL), JH_C64_ARM(0xe9bdf7353b3651eeULL), JH_C64_ARM(0x1d57ac5a7550d376ULL), JH_C64_ARM(0x3a46c2fea37d7001ULL),
+    JH_C64_ARM(0xf735c1af98a4d842ULL), JH_C64_ARM(0x78edec209e6b6779ULL), JH_C64_ARM(0x41836315ea3adba8ULL), JH_C64_ARM(0xfac33b4d32832c83ULL),
+    JH_C64_ARM(0xa7403b1f1c2747f3ULL), JH_C64_ARM(0x5940f034b72d769aULL), JH_C64_ARM(0xe73e4e6cd2214ffdULL), JH_C64_ARM(0xb8fd8d39dc5759efULL),
+    JH_C64_ARM(0x8d9b0c492b49ebdaULL), JH_C64_ARM(0x5ba2d74968f3700dULL), JH_C64_ARM(0x7d3baed07a8d5584ULL), JH_C64_ARM(0xf5a5e9f0e4f88e65ULL),
+    JH_C64_ARM(0xa0b8a2f436103b53ULL), JH_C64_ARM(0x0ca8079e753eec5aULL), JH_C64_ARM(0x9168949256e8884fULL), JH_C64_ARM(0x5bb05c55f8babc4cULL),
+    JH_C64_ARM(0xe3bb3b99f387947bULL), JH_C64_ARM(0x75daf4d6726b1c5dULL), JH_C64_ARM(0x64aeac28dc34b36dULL), JH_C64_ARM(0x6c34a550b828db71ULL),
+    JH_C64_ARM(0xf861e2f2108d512aULL), JH_C64_ARM(0xe3db643359dd75fcULL), JH_C64_ARM(0x1cacbcf143ce3fa2ULL), JH_C64_ARM(0x67bbd13c02e843b0ULL),
+    JH_C64_ARM(0x330a5bca8829a175ULL), JH_C64_ARM(0x7f34194db416535cULL), JH_C64_ARM(0x923b94c30e794d1eULL), JH_C64_ARM(0x797475d7b6eeaf3fULL),
+    JH_C64_ARM(0xeaa8d4f7be1a3921ULL), JH_C64_ARM(0x5cf47e094c232751ULL), JH_C64_ARM(0x26a32453ba323cd2ULL), JH_C64_ARM(0x44a3174a6da6d5adULL),
+    JH_C64_ARM(0xb51d3ea6aff2c908ULL), JH_C64_ARM(0x83593d98916b3c56ULL), JH_C64_ARM(0x4cf87ca17286604dULL), JH_C64_ARM(0x46e23ecc086ec7f6ULL),
+    JH_C64_ARM(0x2f9833b3b1bc765eULL), JH_C64_ARM(0x2bd666a5efc4e62aULL), JH_C64_ARM(0x06f4b6e8bec1d436ULL), JH_C64_ARM(0x74ee8215bcef2163ULL),
+    JH_C64_ARM(0xfdc14e0df453c969ULL), JH_C64_ARM(0xa77d5ac406585826ULL), JH_C64_ARM(0x7ec1141606e0fa16ULL), JH_C64_ARM(0x7e90af3d28639d3fULL),
+    JH_C64_ARM(0xd2c9f2e3009bd20cULL), JH_C64_ARM(0x5faace30b7d40c30ULL), JH_C64_ARM(0x742a5116f2e03298ULL), JH_C64_ARM(0x0deb30d8e3cef89aULL),
+    JH_C64_ARM(0x4bc59e7bb5f17992ULL), JH_C64_ARM(0xff51e66e048668d3ULL), JH_C64_ARM(0x9b234d57e6966731ULL), JH_C64_ARM(0xcce6a6f3170a7505ULL),
+    JH_C64_ARM(0xb17681d913326cceULL), JH_C64_ARM(0x3c175284f805a262ULL), JH_C64_ARM(0xf42bcbb378471547ULL), JH_C64_ARM(0xff46548223936a48ULL),
+    JH_C64_ARM(0x38df58074e5e6565ULL), JH_C64_ARM(0xf2fc7c89fc86508eULL), JH_C64_ARM(0x31702e44d00bca86ULL), JH_C64_ARM(0xf04009a23078474eULL),
+    JH_C64_ARM(0x65a0ee39d1f73883ULL), JH_C64_ARM(0xf75ee937e42c3abdULL), JH_C64_ARM(0x2197b2260113f86fULL), JH_C64_ARM(0xa344edd1ef9fdee7ULL),
+    JH_C64_ARM(0x8ba0df15762592d9ULL), JH_C64_ARM(0x3c85f7f612dc42beULL), JH_C64_ARM(0xd8a7ec7cab27b07eULL), JH_C64_ARM(0x538d7ddaaa3ea8deULL),
+    JH_C64_ARM(0xaa25ce93bd0269d8ULL), JH_C64_ARM(0x5af643fd1a7308f9ULL), JH_C64_ARM(0xc05fefda174a19a5ULL), JH_C64_ARM(0x974d66334cfd216aULL),
+    JH_C64_ARM(0x35b49831db411570ULL), JH_C64_ARM(0xea1e0fbbedcd549bULL), JH_C64_ARM(0x9ad063a151974072ULL), JH_C64_ARM(0xf6759dbf91476fe2ULL)
+};
+
+static const uint64_t JH_IV512_ARM[16] = {
+    JH_C64_ARM(0x6fd14b963e00aa17ULL), JH_C64_ARM(0x636a2e057a15d543ULL),
+    JH_C64_ARM(0x8a225e8d0c97ef0bULL), JH_C64_ARM(0xe9341259f2b3c361ULL),
+    JH_C64_ARM(0x891da0c1536f801eULL), JH_C64_ARM(0x2aa9056bea2b6d80ULL),
+    JH_C64_ARM(0x588eccdb2075baa6ULL), JH_C64_ARM(0xa90f3a76baf83bf7ULL),
+    JH_C64_ARM(0x0169e60541e34a69ULL), JH_C64_ARM(0x46b58a8e2e6fe65aULL),
+    JH_C64_ARM(0x1047a7d0c1843c24ULL), JH_C64_ARM(0x3b6e71b12d5ac199ULL),
+    JH_C64_ARM(0xcf57f6ec9db1f856ULL), JH_C64_ARM(0xa706887c5716b156ULL),
+    JH_C64_ARM(0xe3c2fcdfe68517fbULL), JH_C64_ARM(0x545a4678cc8cdd4bULL)
+};
+
+#undef JH_C64_ARM
+
+#define JH_NOT_U64(x) vreinterpretq_u64_u32(vmvnq_u32(vreinterpretq_u32_u64(x)))
+
+#define JH_S_NEON(x0, x1, x2, x3, cv) do { \
+    uint64x2_t _c = (cv); \
+    (x3) = JH_NOT_U64((x3)); \
+    (x0) = veorq_u64((x0), vbicq_u64(_c, (x2))); \
+    uint64x2_t _tmp = veorq_u64(_c, vandq_u64((x0), (x1))); \
+    (x0) = veorq_u64((x0), vandq_u64((x2), (x3))); \
+    (x3) = veorq_u64((x3), vbicq_u64((x2), (x1))); \
+    (x1) = veorq_u64((x1), vandq_u64((x0), (x2))); \
+    (x2) = veorq_u64((x2), vbicq_u64((x0), (x3))); \
+    (x0) = veorq_u64((x0), vorrq_u64((x1), (x3))); \
+    (x3) = veorq_u64((x3), vandq_u64((x1), (x2))); \
+    (x1) = veorq_u64((x1), vandq_u64(_tmp, (x0))); \
+    (x2) = veorq_u64((x2), _tmp); \
+} while (0)
+
+#define JH_L_NEON(x0, x1, x2, x3, x4, x5, x6, x7) do { \
+    (x4) = veorq_u64((x4), (x1)); \
+    (x5) = veorq_u64((x5), (x2)); \
+    (x6) = veorq_u64((x6), veorq_u64((x3), (x0))); \
+    (x7) = veorq_u64((x7), (x0)); \
+    (x0) = veorq_u64((x0), (x5)); \
+    (x1) = veorq_u64((x1), (x6)); \
+    (x2) = veorq_u64((x2), veorq_u64((x7), (x4))); \
+    (x3) = veorq_u64((x3), (x4)); \
+} while (0)
+
+#define JH_WZ_NEON(x, mask, n) do { \
+    uint64x2_t _m = (mask); \
+    uint64x2_t _t = vshlq_n_u64(vandq_u64((x), _m), (n)); \
+    (x) = vorrq_u64(vandq_u64(vshrq_n_u64((x), (n)), _m), _t); \
+} while (0)
+
+#define JH_W0_NEON(x) JH_WZ_NEON(x, m55, 1)
+#define JH_W1_NEON(x) JH_WZ_NEON(x, m33, 2)
+#define JH_W2_NEON(x) JH_WZ_NEON(x, m0f, 4)
+#define JH_W3_NEON(x) (x) = vreinterpretq_u64_u8(vrev16q_u8(vreinterpretq_u8_u64(x)))
+#define JH_W4_NEON(x) (x) = vreinterpretq_u64_u16(vrev32q_u16(vreinterpretq_u16_u64(x)))
+#define JH_W5_NEON(x) (x) = vreinterpretq_u64_u32(vrev64q_u32(vreinterpretq_u32_u64(x)))
+#define JH_W6_NEON(x) (x) = vextq_u64((x), (x), 1)
+
+#define JH_ROUND_NEON(r, wn) do { \
+    JH_S_NEON(h0, h2, h4, h6, vld1q_u64(JH_C_ARM + (r) * 4)); \
+    JH_S_NEON(h1, h3, h5, h7, vld1q_u64(JH_C_ARM + (r) * 4 + 2)); \
+    JH_L_NEON(h0, h2, h4, h6, h1, h3, h5, h7); \
+    JH_W##wn##_NEON(h1); \
+    JH_W##wn##_NEON(h3); \
+    JH_W##wn##_NEON(h5); \
+    JH_W##wn##_NEON(h7); \
+} while (0)
+
+static inline void jh512_block_neon(uint64x2_t *H, const uint8_t *buf)
+{
+    uint64x2_t m0 = vreinterpretq_u64_u8(vld1q_u8(buf +  0));
+    uint64x2_t m1 = vreinterpretq_u64_u8(vld1q_u8(buf + 16));
+    uint64x2_t m2 = vreinterpretq_u64_u8(vld1q_u8(buf + 32));
+    uint64x2_t m3 = vreinterpretq_u64_u8(vld1q_u8(buf + 48));
+
+    uint64x2_t h0 = veorq_u64(H[0], m0);
+    uint64x2_t h1 = veorq_u64(H[1], m1);
+    uint64x2_t h2 = veorq_u64(H[2], m2);
+    uint64x2_t h3 = veorq_u64(H[3], m3);
+    uint64x2_t h4 = H[4], h5 = H[5], h6 = H[6], h7 = H[7];
+
+    const uint64x2_t m55 = vdupq_n_u64(0x5555555555555555ULL);
+    const uint64x2_t m33 = vdupq_n_u64(0x3333333333333333ULL);
+    const uint64x2_t m0f = vdupq_n_u64(0x0F0F0F0F0F0F0F0FULL);
+
+    for (unsigned r = 0; r < 42; r += 7) {
+        JH_ROUND_NEON(r + 0, 0);
+        JH_ROUND_NEON(r + 1, 1);
+        JH_ROUND_NEON(r + 2, 2);
+        JH_ROUND_NEON(r + 3, 3);
+        JH_ROUND_NEON(r + 4, 4);
+        JH_ROUND_NEON(r + 5, 5);
+        JH_ROUND_NEON(r + 6, 6);
+    }
+
+    H[0] = h0;
+    H[1] = h1;
+    H[2] = h2;
+    H[3] = h3;
+    H[4] = veorq_u64(h4, m0);
+    H[5] = veorq_u64(h5, m1);
+    H[6] = veorq_u64(h6, m2);
+    H[7] = veorq_u64(h7, m3);
+}
+
+#undef JH_NOT_U64
+#undef JH_S_NEON
+#undef JH_L_NEON
+#undef JH_WZ_NEON
+#undef JH_W0_NEON
+#undef JH_W1_NEON
+#undef JH_W2_NEON
+#undef JH_W3_NEON
+#undef JH_W4_NEON
+#undef JH_W5_NEON
+#undef JH_W6_NEON
+#undef JH_ROUND_NEON
+
+void xmrig_jh512_neon(const uint8_t *data, size_t size, uint8_t *output)
+{
+    uint64x2_t H[8];
+    for (int i = 0; i < 8; ++i) {
+        H[i] = vld1q_u64(JH_IV512_ARM + i * 2);
+    }
+
+    size_t rem = size;
+    const uint8_t *p = data;
+    while (rem >= 64) {
+        jh512_block_neon(H, p);
+        p += 64;
+        rem -= 64;
+    }
+
+    uint8_t pad[128];
+    if (rem == 0) {
+        memset(pad, 0, 64);
+        pad[0] = 0x80;
+        store_be64_arm(pad + 56, (uint64_t)size * 8ULL);
+        jh512_block_neon(H, pad);
+    } else {
+        memset(pad, 0, 128);
+        memcpy(pad, p, rem);
+        pad[rem] = 0x80;
+        store_be64_arm(pad + 120, (uint64_t)size * 8ULL);
+        jh512_block_neon(H, pad);
+        jh512_block_neon(H, pad + 64);
+    }
+
+    vst1q_u8(output +  0, vreinterpretq_u8_u64(H[4]));
+    vst1q_u8(output + 16, vreinterpretq_u8_u64(H[5]));
+    vst1q_u8(output + 32, vreinterpretq_u8_u64(H[6]));
+    vst1q_u8(output + 48, vreinterpretq_u8_u64(H[7]));
+}
+
 #ifdef XMRIG_GHOSTRIDER_AES_ARM64
 
 /* =========================================================================
@@ -1012,18 +1465,6 @@ void xmrig_shavite512_arm(const uint8_t *data, size_t size, uint8_t *output)
 /* =========================================================================
  * 6. Groestl-512 (ARMv8 Crypto AES + NEON row-major)
  * ========================================================================= */
-
-static inline void store_be64_arm(uint8_t *p, uint64_t v)
-{
-    p[0] = (uint8_t)(v >> 56);
-    p[1] = (uint8_t)(v >> 48);
-    p[2] = (uint8_t)(v >> 40);
-    p[3] = (uint8_t)(v >> 32);
-    p[4] = (uint8_t)(v >> 24);
-    p[5] = (uint8_t)(v >> 16);
-    p[6] = (uint8_t)(v >> 8);
-    p[7] = (uint8_t)v;
-}
 
 static const uint8_t GROESTL_SHUF_ARM[8][16] = {
     /* shift 0  */ {  0, 13, 10,  7,  4,  1, 14, 11,  8,  5,  2, 15, 12,  9,  6,  3 },
@@ -1257,6 +1698,168 @@ void xmrig_groestl512_arm(const uint8_t *data, size_t size, uint8_t *output)
     }
     groestl_store_tail_arm(h, output);
 }
+
+/* =========================================================================
+ * 7. Fugue-512 (ARMv8 Crypto AES + NEON GF(2^8) Super-Mix + ring buffer)
+ * ========================================================================= */
+
+static inline uint32_t bswap32_arm(uint32_t x)
+{
+    return ((x & 0x000000FFU) << 24)
+         | ((x & 0x0000FF00U) <<  8)
+         | ((x & 0x00FF0000U) >>  8)
+         | ((x & 0xFF000000U) >> 24);
+}
+
+static const uint32_t FUGUE_IV512_BE_ARM[16] = {
+    0x7ea50788U, 0x75af16e6U, 0xdbe4d3c5U, 0x27b09aacU,
+    0x17f115d9U, 0x54cceeb6U, 0x0b02e806U, 0xd1ef924aU,
+    0xc9e2c6aaU, 0x9813b2ddU, 0x3858e6caU, 0x3f207f43U,
+    0xe778ea25U, 0xd6dd1f95U, 0x1dd16edaU, 0x67353ee1U
+};
+
+static const uint8_t FUGUE_MOD36_ARM[72] = {
+     0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,15,16,17,
+    18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,
+     0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,15,16,17,
+    18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35
+};
+
+static inline uint8x16_t fugue_smix_vec_arm(uint8x16_t x)
+{
+    static const uint8_t INV_SR[16]    = {  0, 13, 10,  7,  4,  1, 14, 11,  8,  5,  2, 15, 12,  9,  6,  3 };
+    static const uint8_t ROT1[16]      = {  1,  2,  3,  0,  5,  6,  7,  4,  9, 10, 11,  8, 13, 14, 15, 12 };
+    static const uint8_t ROT2[16]      = {  2,  3,  0,  1,  6,  7,  4,  5, 10, 11,  8,  9, 14, 15, 12, 13 };
+    static const uint8_t ROT3[16]      = {  3,  0,  1,  2,  7,  4,  5,  6, 11,  8,  9, 10, 15, 12, 13, 14 };
+    static const uint8_t SHUF_DIAG[16] = {  0,  5, 10, 15,  4,  9, 14,  3,  8, 13,  2,  7, 12,  1,  6, 11 };
+    static const uint8_t SHUF_YD[16]   = {  0,  5, 10, 15,  0,  5, 10, 15,  0,  5, 10, 15,  0,  5, 10, 15 };
+
+    const uint8x16_t zero = vdupq_n_u8(0);
+    const uint8x16_t poly = vdupq_n_u8(0x1b);
+
+    uint8x16_t y1 = vaeseq_u8(vqtbl1q_u8(x, vld1q_u8(INV_SR)), zero);
+    uint8x16_t y2 = gf2_xtime_arm(y1, poly);
+    uint8x16_t y4 = gf2_xtime_arm(y2, poly);
+    uint8x16_t y7 = veorq_u8(veorq_u8(y4, y2), y1);
+
+    uint8x16_t C = veorq_u8(
+        veorq_u8(y1, vqtbl1q_u8(y4, vld1q_u8(ROT1))),
+        veorq_u8(vqtbl1q_u8(y7, vld1q_u8(ROT2)), vqtbl1q_u8(y1, vld1q_u8(ROT3)))
+    );
+    uint8x16_t C_diag = vqtbl1q_u8(C, vld1q_u8(SHUF_DIAG));
+
+    uint32x4_t y1_32 = vreinterpretq_u32_u8(y1);
+    uint32x4_t c1    = veorq_u32(y1_32, vextq_u32(y1_32, y1_32, 2));
+    c1               = veorq_u32(c1, vrev64q_u32(c1));
+    uint8x16_t s1    = veorq_u8(vreinterpretq_u8_u32(c1), vqtbl1q_u8(y1, vld1q_u8(SHUF_YD)));
+    uint8x16_t s2    = gf2_xtime_arm(s1, poly);
+    uint8x16_t s4    = gf2_xtime_arm(s2, poly);
+    uint8x16_t s7    = veorq_u8(veorq_u8(s4, s2), s1);
+
+    uint32x4_t s74 = vzip1q_u32(vreinterpretq_u32_u8(s7), vreinterpretq_u32_u8(s4));
+    uint8x16_t R   = vreinterpretq_u8_u64(vzip1q_u64(vreinterpretq_u64_u8(s1), vreinterpretq_u64_u32(s74)));
+
+    return veorq_u8(C_diag, R);
+}
+
+#define FUGUE_S_ARM(off) S[FUGUE_MOD36_ARM[b + (off)]]
+
+static inline void fugue_smix_at_arm(uint32_t *S, unsigned b)
+{
+    uint32_t tmp[4] = { FUGUE_S_ARM(0), FUGUE_S_ARM(1), FUGUE_S_ARM(2), FUGUE_S_ARM(3) };
+    uint8x16_t v = fugue_smix_vec_arm(vreinterpretq_u8_u32(vld1q_u32(tmp)));
+    vst1q_u32(tmp, vreinterpretq_u32_u8(v));
+    FUGUE_S_ARM(0) = tmp[0];
+    FUGUE_S_ARM(1) = tmp[1];
+    FUGUE_S_ARM(2) = tmp[2];
+    FUGUE_S_ARM(3) = tmp[3];
+}
+
+static inline void fugue512_round_word_arm(uint32_t *S, unsigned *bp, uint32_t q)
+{
+    unsigned b = *bp;
+    FUGUE_S_ARM(22) ^= FUGUE_S_ARM(0);
+    FUGUE_S_ARM(0)   = q;
+    FUGUE_S_ARM(8)  ^= q;
+    FUGUE_S_ARM(1)  ^= FUGUE_S_ARM(24);
+    FUGUE_S_ARM(4)  ^= FUGUE_S_ARM(27);
+    FUGUE_S_ARM(7)  ^= FUGUE_S_ARM(30);
+
+    for (int sub = 0; sub < 4; ++sub) {
+        b = (b >= 3) ? (b - 3) : (b + 33);
+        FUGUE_S_ARM(0)  ^= FUGUE_S_ARM(4);  FUGUE_S_ARM(1)  ^= FUGUE_S_ARM(5);  FUGUE_S_ARM(2)  ^= FUGUE_S_ARM(6);
+        FUGUE_S_ARM(18) ^= FUGUE_S_ARM(4);  FUGUE_S_ARM(19) ^= FUGUE_S_ARM(5);  FUGUE_S_ARM(20) ^= FUGUE_S_ARM(6);
+        fugue_smix_at_arm(S, b);
+    }
+    *bp = b;
+}
+
+void xmrig_fugue512_arm(const uint8_t *data, size_t size, uint8_t *output)
+{
+    uint32_t S[36];
+    memset(S, 0, 20 * sizeof(uint32_t));
+    memcpy(S + 20, FUGUE_IV512_BE_ARM, 16 * sizeof(uint32_t));
+    unsigned b = 0;
+
+    size_t i = 0;
+    for (; i + 4 <= size; i += 4) {
+        uint32_t q;
+        memcpy(&q, data + i, 4);
+        fugue512_round_word_arm(S, &b, q);
+    }
+    if (i < size) {
+        uint8_t tail[4] = { 0, 0, 0, 0 };
+        memcpy(tail, data + i, size - i);
+        uint32_t q;
+        memcpy(&q, tail, 4);
+        fugue512_round_word_arm(S, &b, q);
+    }
+    uint64_t bitlen = (uint64_t)size * 8ULL;
+    fugue512_round_word_arm(S, &b, bswap32_arm((uint32_t)(bitlen >> 32)));
+    fugue512_round_word_arm(S, &b, bswap32_arm((uint32_t)(bitlen)));
+
+    for (int r = 0; r < 32; ++r) {
+        b = (b >= 3) ? (b - 3) : (b + 33);
+        FUGUE_S_ARM(0)  ^= FUGUE_S_ARM(4);  FUGUE_S_ARM(1)  ^= FUGUE_S_ARM(5);  FUGUE_S_ARM(2)  ^= FUGUE_S_ARM(6);
+        FUGUE_S_ARM(18) ^= FUGUE_S_ARM(4);  FUGUE_S_ARM(19) ^= FUGUE_S_ARM(5);  FUGUE_S_ARM(20) ^= FUGUE_S_ARM(6);
+        fugue_smix_at_arm(S, b);
+    }
+
+    for (int r = 0; r < 13; ++r) {
+        uint32_t s0 = FUGUE_S_ARM(0);
+        FUGUE_S_ARM(4) ^= s0; FUGUE_S_ARM(9) ^= s0; FUGUE_S_ARM(18) ^= s0; FUGUE_S_ARM(27) ^= s0;
+        b = (b >= 9) ? (b - 9) : (b + 27);
+        fugue_smix_at_arm(S, b);
+
+        s0 = FUGUE_S_ARM(0);
+        FUGUE_S_ARM(4) ^= s0; FUGUE_S_ARM(10) ^= s0; FUGUE_S_ARM(18) ^= s0; FUGUE_S_ARM(27) ^= s0;
+        b = (b >= 9) ? (b - 9) : (b + 27);
+        fugue_smix_at_arm(S, b);
+
+        s0 = FUGUE_S_ARM(0);
+        FUGUE_S_ARM(4) ^= s0; FUGUE_S_ARM(10) ^= s0; FUGUE_S_ARM(19) ^= s0; FUGUE_S_ARM(27) ^= s0;
+        b = (b >= 9) ? (b - 9) : (b + 27);
+        fugue_smix_at_arm(S, b);
+
+        s0 = FUGUE_S_ARM(0);
+        FUGUE_S_ARM(4) ^= s0; FUGUE_S_ARM(10) ^= s0; FUGUE_S_ARM(19) ^= s0; FUGUE_S_ARM(28) ^= s0;
+        b = (b >= 8) ? (b - 8) : (b + 28);
+        fugue_smix_at_arm(S, b);
+    }
+
+    uint32_t s0 = FUGUE_S_ARM(0);
+    FUGUE_S_ARM(4) ^= s0; FUGUE_S_ARM(9) ^= s0; FUGUE_S_ARM(18) ^= s0; FUGUE_S_ARM(27) ^= s0;
+
+    uint32_t out_w[16] = {
+        FUGUE_S_ARM( 1), FUGUE_S_ARM( 2), FUGUE_S_ARM( 3), FUGUE_S_ARM( 4),
+        FUGUE_S_ARM( 9), FUGUE_S_ARM(10), FUGUE_S_ARM(11), FUGUE_S_ARM(12),
+        FUGUE_S_ARM(18), FUGUE_S_ARM(19), FUGUE_S_ARM(20), FUGUE_S_ARM(21),
+        FUGUE_S_ARM(27), FUGUE_S_ARM(28), FUGUE_S_ARM(29), FUGUE_S_ARM(30)
+    };
+    memcpy(output, out_w, 64);
+}
+
+#undef FUGUE_S_ARM
 
 #endif /* XMRIG_GHOSTRIDER_AES_ARM64 */
 

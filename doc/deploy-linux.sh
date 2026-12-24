@@ -30,6 +30,7 @@ ENABLE_WEBUI="0"    # 0 = disabled (default), 1 = enabled
 HTTP_PORT="18080"
 ENABLE_LOG_FILE="0" # 0 = disabled (default; use journalctl -u xmrig -f), 1 = write xmrig.log
 RANDOMX_MODE=""          # empty = auto-select based on available RAM (auto vs light)
+RANDOMX_PREFETCH_MODE="" # empty = XMRig default (1); 0=off, 1=prefetcht0, 2=prefetchnta, 3=mov
 ENABLE_1GB_PAGES="auto"  # auto = enable on pdpe1gb CPUs with >= 6 GB/NUMA node free
 ENABLE_HUGEPAGES_JIT="auto" # auto = enable when huge pages are available in fast/auto mode
 CPU_YIELD="auto"         # auto = --cpu-no-yield at 100% hint (systemd idle already yields)
@@ -42,6 +43,7 @@ POOL_SET=0
 RIG_ID_SET=0
 CPU_HINT_SET=0
 WEBUI_SET=0
+REBENCH=0
 NON_INTERACTIVE=0
 UNINSTALL=0
 
@@ -55,6 +57,7 @@ while [[ $# -gt 0 ]]; do
     --priority)           PRIORITY="$2"; shift 2 ;;
     --donate-level)       DONATE_LEVEL="$2"; shift 2 ;;
     --randomx-mode)       RANDOMX_MODE="$2"; shift 2 ;;
+    --randomx-prefetch-mode|--prefetch-mode) RANDOMX_PREFETCH_MODE="$2"; shift 2 ;;
     --1gb-pages)          ENABLE_1GB_PAGES=1; shift 1 ;;
     --no-1gb-pages)       ENABLE_1GB_PAGES=0; shift 1 ;;
     --huge-pages-jit)     ENABLE_HUGEPAGES_JIT=1; shift 1 ;;
@@ -69,6 +72,7 @@ while [[ $# -gt 0 ]]; do
     --log-file|--enable-log-file) ENABLE_LOG_FILE=1; shift 1 ;;
     --no-log-file)        ENABLE_LOG_FILE=0; shift 1 ;;
     --version)            XMRIG_VERSION="$2"; shift 2 ;;
+    --rebench)            REBENCH=1; shift 1 ;;
     --uninstall)          UNINSTALL=1; shift 1 ;;
     -y|--non-interactive) NON_INTERACTIVE=1; shift 1 ;;
     *) echo "Unknown option: $1"; exit 1 ;;
@@ -439,6 +443,14 @@ rm -rf "$TMP_TAR" "$TMP_EXTRACT"
 if [[ ! -s "$INSTALL_DIR/config.json" ]]; then
     echo '{"cpu":{"memory-pool":true}}' > "$INSTALL_DIR/config.json"
 else
+    if [[ "$REBENCH" -eq 1 ]]; then
+        echo "[+] Clearing cached algo-perf scores for fresh benchmark calibration..."
+        if command -v python3 &>/dev/null; then
+            python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["algo-perf"]={}; open(p,"w").write(json.dumps(d,indent=4)+"\n")' "$INSTALL_DIR/config.json" 2>/dev/null || echo '{"cpu":{"memory-pool":true}}' > "$INSTALL_DIR/config.json"
+        else
+            echo '{"cpu":{"memory-pool":true}}' > "$INSTALL_DIR/config.json"
+        fi
+    fi
     if [[ "$ENABLE_WEBUI" -eq 0 ]]; then
         # Ensure previously saved http.enabled=true is disabled when Web UI is off
         sed -i '/"http": {/,/}/ s/"enabled": true/"enabled": false/' "$INSTALL_DIR/config.json" 2>/dev/null || true
@@ -452,6 +464,9 @@ fi
 # 7. Configure Systemd Service
 echo "[+] Registering Systemd service (xmrig.service)..."
 EXEC_CMD="$INSTALL_DIR/xmrig -c $INSTALL_DIR/config.json -o $POOL -u $WALLET --rig-id $RIG_ID --keepalive --tls --cpu-priority $PRIORITY --cpu-max-threads-hint $CPU_HINT --cpu-memory-pool=-1 --randomx-mode=$RANDOMX_MODE --donate-level $DONATE_LEVEL"
+if [[ -n "$RANDOMX_PREFETCH_MODE" ]]; then
+    EXEC_CMD="$EXEC_CMD --randomx-prefetch-mode=$RANDOMX_PREFETCH_MODE"
+fi
 if [[ "$ENABLE_1GB_PAGES" -eq 1 ]]; then
     EXEC_CMD="$EXEC_CMD --randomx-1gb-pages"
 fi

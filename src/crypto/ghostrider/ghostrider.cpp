@@ -101,34 +101,44 @@ static const core_hash_func core_hash[15] = { h0, h1, h2, h3, h4, h5, h6, h7, h8
 static const core_hash_func core_hash_simd[15] = {
     h0, h1,
     xmrig_groestl512_aesni,
-    h3, h4, h5,
+    xmrig_jh512_sse2,
+    h4, h5,
     xmrig_luffa512_sse2,
     xmrig_cubehash512_sse2,
     xmrig_shavite512_aesni,
     xmrig_simd512_sse2,
     xmrig_echo512_aesni,
-    h11, h12, h13, h14
+    xmrig_hamsi512_sse2,
+    xmrig_fugue512_aesni,
+    h13, h14
 };
 #elif defined(XMRIG_GHOSTRIDER_SIMD_ARM64)
 static const core_hash_func core_hash_neon[15] = {
-    h0, h1, h2, h3, h4, h5,
+    h0, h1, h2,
+    xmrig_jh512_neon,
+    h4, h5,
     xmrig_luffa512_neon,
     xmrig_cubehash512_neon,
     h8,
     xmrig_simd512_neon,
-    h10, h11, h12, h13, h14
+    h10,
+    xmrig_hamsi512_neon,
+    h12, h13, h14
 };
 #ifdef XMRIG_GHOSTRIDER_AES_ARM64
 static const core_hash_func core_hash_arm_aes[15] = {
     h0, h1,
     xmrig_groestl512_arm,
-    h3, h4, h5,
+    xmrig_jh512_neon,
+    h4, h5,
     xmrig_luffa512_neon,
     xmrig_cubehash512_neon,
     xmrig_shavite512_arm,
     xmrig_simd512_neon,
     xmrig_echo512_arm,
-    h11, h12, h13, h14
+    xmrig_hamsi512_neon,
+    xmrig_fugue512_arm,
+    h13, h14
 };
 #endif
 #endif

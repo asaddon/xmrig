@@ -80,7 +80,7 @@ irm https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-windows.ps
 
 ### Force Fresh Algorithm Calibration (After Upgrades)
 
-After upgrading to a new release with algorithm/SIMD optimizations, reset `algo-perf` so MoneroOcean receives your updated benchmark scores (takes ~2–3 minutes once, then persists across restarts):
+After upgrading to a new release with algorithm/SIMD optimizations, pass **`--rebench`** (`-Rebench` on Windows) directly to the 1-line updater to update the binary **and** re-calibrate `algo-perf` in one step (e.g. `curl -fsSL .../deploy-linux.sh | sudo bash -s -- --rebench`), or reset `algo-perf` manually without re-running the installer:
 
 **Docker** *(preserves custom `config.json` settings while clearing only `algo-perf`)*:
 ```bash

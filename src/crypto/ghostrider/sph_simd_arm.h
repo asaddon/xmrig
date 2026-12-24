@@ -25,11 +25,14 @@ extern "C" {
 void xmrig_luffa512_neon(const uint8_t *data, size_t size, uint8_t *output);
 void xmrig_cubehash512_neon(const uint8_t *data, size_t size, uint8_t *output);
 void xmrig_simd512_neon(const uint8_t *data, size_t size, uint8_t *output);
+void xmrig_hamsi512_neon(const uint8_t *data, size_t size, uint8_t *output);
+void xmrig_jh512_neon(const uint8_t *data, size_t size, uint8_t *output);
 
 #ifdef XMRIG_GHOSTRIDER_AES_ARM64
 void xmrig_echo512_arm(const uint8_t *data, size_t size, uint8_t *output);
 void xmrig_shavite512_arm(const uint8_t *data, size_t size, uint8_t *output);
 void xmrig_groestl512_arm(const uint8_t *data, size_t size, uint8_t *output);
+void xmrig_fugue512_arm(const uint8_t *data, size_t size, uint8_t *output);
 #endif
 
 #ifdef __cplusplus

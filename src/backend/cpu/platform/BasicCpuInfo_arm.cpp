@@ -98,6 +98,10 @@ rapidjson::Value xmrig::BasicCpuInfo::toJSON(rapidjson::Document &doc) const
         flags.PushBack("aes", allocator);
     }
 
+    if (has(FLAG_SHA3)) {
+        flags.PushBack("sha3", allocator);
+    }
+
     out.AddMember("flags", flags, allocator);
 
     return out;

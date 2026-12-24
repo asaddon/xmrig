@@ -33,6 +33,13 @@ void xmrig::BasicCpuInfo::init_arm()
         m_flags.set(FLAG_AES, true);
     }
 
+    int sha3 = 0;
+    size_t sha3Size = sizeof(sha3);
+    if ((sysctlbyname("hw.optional.arm.FEAT_SHA3", &sha3, &sha3Size, nullptr, 0) == 0 && sha3 == 1) ||
+        (sysctlbyname("hw.optional.armv8_2_sha3", &sha3, &sha3Size, nullptr, 0) == 0 && sha3 == 1)) {
+        m_flags.set(FLAG_SHA3, true);
+    }
+
     size_t buflen = sizeof(m_brand);
 
     if (sysctlbyname("machdep.cpu.brand_string",

@@ -28,6 +28,10 @@
 
 
 #include "base/crypto/keccak.h"
+#include "base/crypto/keccak_arm_sha3.h"
+#ifdef XMRIG_KECCAK_ARM64
+#   include "backend/cpu/Cpu.h"
+#endif
 
 
 #define HASH_DATA_AREA 136
@@ -49,10 +53,24 @@ const uint64_t keccakf_rndc[24] =
     0x8000000000008080, 0x0000000080000001, 0x8000000080008008
 };
 
+#ifdef XMRIG_KECCAK_ARM64
+extern "C" int xmrig_has_arm_sha3(void)
+{
+    static const int s_has_sha3 = (xmrig_arm_sha3_compiled() && xmrig::Cpu::info()->has(xmrig::ICpuInfo::FLAG_SHA3)) ? 1 : 0;
+    return s_has_sha3;
+}
+#endif
+
 // update the state with given number of rounds
 
 void xmrig::keccakf(uint64_t st[25], int rounds)
 {
+#ifdef XMRIG_KECCAK_ARM64
+    if (xmrig_has_arm_sha3()) {
+        xmrig_keccakf_arm_sha3(st, rounds);
+        return;
+    }
+#endif
     for (int round = 0; round < rounds; ++round) {
         uint64_t bc[5];
 

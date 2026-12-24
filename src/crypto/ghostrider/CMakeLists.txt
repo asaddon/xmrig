@@ -20,7 +20,9 @@ set(HEADERS
     sph_skein.h
     sph_whirlpool.h
     sph_simd_x86.h
+    sph_simd_avx2.h
     sph_simd_arm.h
+    sph_hamsi_t4.h
     ghostrider.h
 )
 
@@ -42,6 +44,7 @@ set(SOURCES
     sph_skein.c
     sph_whirlpool.c
     sph_simd_x86.c
+    sph_simd_avx2.c
     sph_simd_arm.c
     ghostrider.cpp
 )
@@ -64,6 +67,11 @@ if (CMAKE_C_COMPILER_ID MATCHES MSVC)
     set_source_files_properties(sph_skein.c PROPERTIES COMPILE_FLAGS_RELEASE "/O1 /Oi /Os")
     set_source_files_properties(sph_whirlpool.c PROPERTIES COMPILE_FLAGS_RELEASE "/O1 /Oi /Os")
     set_source_files_properties(sph_simd_x86.c PROPERTIES COMPILE_FLAGS_RELEASE "/O2")
+    if (NOT XMRIG_ARM AND NOT XMRIG_RISCV)
+        set_source_files_properties(sph_simd_avx2.c PROPERTIES COMPILE_FLAGS_RELEASE "/O2 /arch:AVX2")
+    else()
+        set_source_files_properties(sph_simd_avx2.c PROPERTIES COMPILE_FLAGS_RELEASE "/O2")
+    endif()
     set_source_files_properties(sph_simd_arm.c PROPERTIES COMPILE_FLAGS_RELEASE "/O2")
 elseif (CMAKE_C_COMPILER_ID MATCHES GNU OR CMAKE_C_COMPILER_ID MATCHES Clang)
     set_source_files_properties(sph_blake.c PROPERTIES COMPILE_FLAGS "-Os")
@@ -84,9 +92,11 @@ elseif (CMAKE_C_COMPILER_ID MATCHES GNU OR CMAKE_C_COMPILER_ID MATCHES Clang)
     set_source_files_properties(sph_whirlpool.c PROPERTIES COMPILE_FLAGS "-Os")
     if (NOT XMRIG_ARM AND NOT XMRIG_RISCV)
         set_source_files_properties(sph_simd_x86.c PROPERTIES COMPILE_FLAGS "-O3 -maes -mssse3")
+        set_source_files_properties(sph_simd_avx2.c PROPERTIES COMPILE_FLAGS "-O3 -mavx2")
         set_source_files_properties(sph_simd_arm.c PROPERTIES COMPILE_FLAGS "-O3")
     else()
         set_source_files_properties(sph_simd_x86.c PROPERTIES COMPILE_FLAGS "-O3")
+        set_source_files_properties(sph_simd_avx2.c PROPERTIES COMPILE_FLAGS "-O3")
         set_source_files_properties(sph_simd_arm.c PROPERTIES COMPILE_FLAGS "-O3")
     endif()
 endif()
