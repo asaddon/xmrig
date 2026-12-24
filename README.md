@@ -56,6 +56,9 @@ Ready-to-use deployment guides and automated 1-line installers with **persistent
 # Interactive install (prompts for Wallet, Rig Name, CPU Hint & Web UI)
 curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-linux.sh | sudo bash
 
+# Upgrade to latest release + re-calibrate algo-perf
+curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-linux.sh | sudo bash -s -- --rebench
+
 # Uninstall
 curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-linux.sh | sudo bash -s -- --uninstall
 ```
@@ -64,6 +67,9 @@ curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-lin
 ```bash
 # Interactive install as boot-persistent LaunchDaemon (omit sudo for per-user LaunchAgent)
 curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-macos.sh | sudo bash
+
+# Upgrade to latest release + re-calibrate algo-perf (omit sudo for user LaunchAgent)
+curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-macos.sh | sudo bash -s -- --rebench
 
 # Uninstall (omit sudo if installed as a user LaunchAgent)
 curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-macos.sh | sudo bash -s -- --uninstall
@@ -74,38 +80,39 @@ curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-mac
 # Interactive install (prompts for Wallet, Rig Name, CPU Hint & Web UI)
 irm https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-windows.ps1 | iex
 
+# Upgrade to latest release + re-calibrate algo-perf
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-windows.ps1))) -Rebench
+
 # Uninstall
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-windows.ps1))) -Uninstall
 ```
 
 ### Force Fresh Algorithm Calibration (After Upgrades)
 
-After upgrading to a new release with algorithm/SIMD optimizations, pass **`--rebench`** (`-Rebench` on Windows) directly to the 1-line updater to update the binary **and** re-calibrate `algo-perf` in one step (e.g. `curl -fsSL .../deploy-linux.sh | sudo bash -s -- --rebench`), or reset `algo-perf` manually without re-running the installer:
+After upgrading to a new release with algorithm/SIMD optimizations, re-calibrate `algo-perf` so MoneroOcean receives your updated benchmark scores (takes ~2–3 minutes once, then persists across restarts):
 
-**Docker** *(preserves custom `config.json` settings while clearing only `algo-perf`)*:
+**Linux (`systemd` — upgrades binary & clears `algo-perf`):**
 ```bash
-docker stop xmrig-mo && sudo python3 -c 'import json; p="/path/to/config.json"; d=json.load(open(p)); d["algo-perf"]={}; open(p,"w").write(json.dumps(d,indent=4)+"\n")' && docker start xmrig-mo
+curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-linux.sh | sudo bash -s -- --rebench
 ```
 
-**Linux (`systemd`):**
-```bash
-sudo systemctl stop xmrig && echo '{"cpu":{"memory-pool":true}}' | sudo tee /opt/xmrig/config.json >/dev/null && sudo systemctl start xmrig
-```
-
-**macOS (`launchd`):**
+**macOS (`launchd` — upgrades binary & clears `algo-perf`):**
 ```bash
 # System LaunchDaemon (installed with sudo)
-sudo launchctl bootout system/com.xmrig.miner && echo '{"cpu":{"memory-pool":true}}' | sudo tee /opt/xmrig/config.json >/dev/null && sudo launchctl bootstrap system /Library/LaunchDaemons/com.xmrig.miner.plist
+curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-macos.sh | sudo bash -s -- --rebench
 
 # User LaunchAgent (installed without sudo)
-launchctl bootout "gui/$(id -u)/com.xmrig.miner" && echo '{"cpu":{"memory-pool":true}}' > ~/.local/share/xmrig/config.json && launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.xmrig.miner.plist
+curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-macos.sh | bash -s -- --rebench
 ```
 
-**Windows (PowerShell as Administrator):**
+**Windows (PowerShell as Administrator — upgrades binary & clears `algo-perf`):**
 ```powershell
-Stop-ScheduledTask -TaskName "XMRigMiner"; Stop-Process -Name "xmrig" -Force -ErrorAction SilentlyContinue
-Set-Content -Path "C:\MoneroOcean\config.json" -Value '{"cpu":{"memory-pool":true}}' -Encoding ASCII -Force
-Start-ScheduledTask -TaskName "XMRigMiner"
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-windows.ps1))) -Rebench
+```
+
+**Docker** *(pulls latest image and clears only `algo-perf` while preserving custom `config.json` settings)*:
+```bash
+docker stop xmrig-mo && sudo python3 -c 'import json; p="/path/to/config.json"; d=json.load(open(p)); d["algo-perf"]={}; open(p,"w").write(json.dumps(d,indent=4)+"\n")' && docker start xmrig-mo
 ```
 
 ## Docker (MoneroOcean Edition)
