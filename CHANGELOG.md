@@ -1,3 +1,26 @@
+# v6.27.4
+
+## Algorithm & SIMD Performance
+
+- **GhostRider & Flex `hamsi512`, `fugue512`, and `jh512` SIMD kernels (`src/crypto/ghostrider/sph_simd_x86.c`, `sph_simd_arm.c`, `sph_hamsi_t4.h`):**
+  - Added **Hamsi-512** SIMD (`xmrig_hamsi512_sse2` & `xmrig_hamsi512_neon`, ~2.05x faster on 64B inputs) using 8x128-bit vector state and a shared 16 KB L1-resident nibble expansion table (replacing the 131 KB scalar table that evicted CryptoNight scratchpads from L1/L2 cache).
+  - Added **Fugue-512** AES-NI / ARMv8 AES + vectorized GF(2^8) Super-Mix (`xmrig_fugue512_aesni` & `xmrig_fugue512_arm`, ~1.54–1.87x faster on Haswell and faster on Zen 3 / Apple Silicon) with a zero-copy circular ring buffer eliminating 84 `memmove`s per hash.
+  - Added **JH-512** 8x128-bit bit-sliced SIMD (`xmrig_jh512_sse2` & `xmrig_jh512_neon`, ~2.85x faster on 64B inputs) with zero register spills and single-instruction permutation swaps.
+- **Flex 4-way AVX2 Keccak-f1600 (`src/crypto/ghostrider/sph_simd_avx2.c`, `src/crypto/flex/flex.cpp`):**
+  - Added dedicated `-mavx2` / `/arch:AVX2` 4-way Keccak (`xmrig_flex_keccak512_x4_avx2` & `xmrig_flex_keccak256_x4_avx2`, ~4.04x faster for 4x80B inputs), runtime-dispatched on `Cpu::info()->hasAVX2()` to batch the initial 8x `flex_keccak512` and final 8x `flex_keccak256` calls in `flex_hash_octa`.
+- **Apple Silicon & ARMv8.2-SHA3 Keccak-1600 acceleration (`src/base/crypto/keccak_arm_sha3.c`, `src/base/crypto/keccak.cpp`, `src/crypto/randomx/panthera/KeccakP-1600-opt64.c`):**
+  - Added `ICpuInfo::FLAG_SHA3` runtime detection across macOS (`hw.optional.arm.FEAT_SHA3`), Linux (`HWCAP_SHA3`), FreeBSD (`ID_AA64ISAR0_SHA3`), and Windows ARM64, and exposed `"sha3"` in CPU info JSON flags.
+  - Added hardware `EOR3`/`RAX1`/`XAR`/`BCAX` Keccak-p[1600] (compiled with `-march=armv8.2-a+sha3` in an isolated translation unit and runtime-gated on `FLAG_SHA3`), accelerating Panthera (12-round KangarooTwelve) and all CryptoNight variants on Apple Silicon (M1–M4) and ARMv8.2+ servers.
+
+## Automated Deployment Scripts & Documentation
+
+- **New macOS 1-line installer & guide (`doc/deploy-macos.sh`, `doc/DEPLOY_MACOS.md`, `README.md`):**
+  - Added zero-prerequisite `launchd` installer supporting both boot-persistent System `LaunchDaemon` (`sudo`) and per-user `LaunchAgent` (non-root), Rosetta-safe Apple Silicon / Intel auto-detection, Gatekeeper quarantine & ad-hoc `codesign` cleanup, `vm_stat` RAM-aware RandomX mode, `--pause-on-battery`, `--pause-on-active`, optional `--background-qos`, and `--uninstall`.
+- **One-step `--rebench` / `-Rebench` & safety guardrails (`doc/deploy-linux.sh`, `doc/deploy-macos.sh`, `doc/deploy-windows.ps1`):**
+  - Added `--rebench` (Linux/macOS) and `-Rebench` (Windows) to upgrade the binary and clear cached `algo-perf` scores in a single command while preserving custom `config.json` settings; added `--randomx-prefetch-mode` flag parity to `deploy-linux.sh`.
+  - Fixed Windows in-place upgrades and `-Uninstall` failing when `WinRing0x64.sys` is locked by stopping `WinRing0_1_2_0` and gracefully retaining an already-loaded driver.
+  - Added cross-OS guards, unsafe `--install-dir` protection, dual-scope warnings, and calibration commands in `README.md`.
+
 # v6.27.3
 
 ## Algorithm & SIMD Performance
