@@ -213,6 +213,19 @@ public:
     ~JobResultsPrivate() override = default;
 
 
+    inline void setListener(IJobResultListener *listener, bool hwAES)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_listener = listener;
+        m_hwAES    = hwAES;
+        m_results.clear();
+
+#       if defined(XMRIG_FEATURE_OPENCL) || defined(XMRIG_FEATURE_CUDA)
+        m_bundles.clear();
+#       endif
+    }
+
+
     inline void submit(const JobResult &result)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -244,20 +257,41 @@ private:
         std::list<JobBundle> bundles;
         std::list<JobResult> results;
 
-        m_mutex.lock();
-        m_bundles.swap(bundles);
-        m_results.swap(results);
-        m_mutex.unlock();
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_bundles.swap(bundles);
+            m_results.swap(results);
+        }
 
         for (const auto &result : results) {
-            m_listener->onJobResult(result);
+            IJobResultListener *listener = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                listener = m_listener;
+            }
+
+            if (listener) {
+                listener->onJobResult(result);
+            }
         }
 
         if (bundles.empty()) {
             return;
         }
 
-        auto baton = new JobBaton(std::move(bundles), m_listener, m_hwAES);
+        IJobResultListener *listener = nullptr;
+        bool hwAES                   = false;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            listener = m_listener;
+            hwAES    = m_hwAES;
+        }
+
+        if (!listener) {
+            return;
+        }
+
+        auto baton = new JobBaton(std::move(bundles), listener, hwAES);
 
         uv_queue_work(uv_default_loop(), &baton->req,
             [](uv_work_t *req) {
@@ -283,17 +317,26 @@ private:
     {
         std::list<JobResult> results;
 
-        m_mutex.lock();
-        m_results.swap(results);
-        m_mutex.unlock();
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_results.swap(results);
+        }
 
         for (const auto &result : results) {
-            m_listener->onJobResult(result);
+            IJobResultListener *listener = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                listener = m_listener;
+            }
+
+            if (listener) {
+                listener->onJobResult(result);
+            }
         }
     }
 #   endif
 
-    const bool m_hwAES;
+    bool m_hwAES;
     IJobResultListener *m_listener;
     std::list<JobResult> m_results;
     std::mutex m_mutex;
@@ -306,6 +349,7 @@ private:
 
 
 static JobResultsPrivate *handler = nullptr;
+static std::mutex handler_mutex;
 
 
 } // namespace xmrig
@@ -319,9 +363,15 @@ void xmrig::JobResults::done(const Job &job)
 
 void xmrig::JobResults::setListener(IJobResultListener *listener, bool hwAES)
 {
-    // MoneroOcean: algo benchmark/runtime reinitialization can replace the result handler.
-    if (handler) delete handler;
-    // End MoneroOcean
+    std::lock_guard<std::mutex> lock(handler_mutex);
+
+    // MoneroOcean: swap listener in-place so switching from MoBenchmark to Network
+    // (including from inside onJobResult) never destroys an active handler while
+    // worker threads or the libuv submit loop are still using it.
+    if (handler) {
+        handler->setListener(listener, hwAES);
+        return;
+    }
 
     handler = new JobResultsPrivate(listener, hwAES);
 }
@@ -329,11 +379,12 @@ void xmrig::JobResults::setListener(IJobResultListener *listener, bool hwAES)
 
 void xmrig::JobResults::stop()
 {
-    assert(handler != nullptr);
+    std::lock_guard<std::mutex> lock(handler_mutex);
 
-    delete handler;
-
-    handler = nullptr;
+    if (handler) {
+        delete handler;
+        handler = nullptr;
+    }
 }
 
 
@@ -351,7 +402,7 @@ void xmrig::JobResults::submit(const Job& job, uint32_t nonce, const uint8_t* re
 
 void xmrig::JobResults::submit(const JobResult &result)
 {
-    assert(handler != nullptr);
+    std::lock_guard<std::mutex> lock(handler_mutex);
 
     if (handler) {
         handler->submit(result);
@@ -362,6 +413,8 @@ void xmrig::JobResults::submit(const JobResult &result)
 #if defined(XMRIG_FEATURE_OPENCL) || defined(XMRIG_FEATURE_CUDA)
 void xmrig::JobResults::submit(const Job &job, uint32_t *results, size_t count, uint32_t device_index)
 {
+    std::lock_guard<std::mutex> lock(handler_mutex);
+
     if (handler) {
         handler->submit(job, results, count, device_index);
     }

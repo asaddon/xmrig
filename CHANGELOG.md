@@ -21,6 +21,12 @@
   - Fixed Windows in-place upgrades and `-Uninstall` failing when `WinRing0x64.sys` is locked by stopping `WinRing0_1_2_0` and gracefully retaining an already-loaded driver.
   - Added cross-OS guards, unsafe `--install-dir` protection, dual-scope warnings, and calibration commands in `README.md`.
 
+## Stability Fixes
+
+- **Fixed post-calibration crash (`0xC0000005` / use-after-free in `src/net/JobResults.cpp`, `src/core/MoBenchmark.cpp`, `src/net/Network.cpp`):**
+  - Swapped `JobResultsPrivate`'s listener in-place under mutex instead of deleting `handler` inside `MoBenchmark::finish()` while `JobResultsPrivate::submit()` and worker threads are still active, and dropped late in-flight `"benchmark"` results in `Network::onJobResult()`.
+  - Hardened x86-64 Hamsi-512 and JH-512 SIMD loads in `src/crypto/ghostrider/sph_simd_x86.c` to use unaligned `_mm_loadu_si128` for PE/COFF safety under Windows MinGW.
+
 # v6.27.3
 
 ## Algorithm & SIMD Performance

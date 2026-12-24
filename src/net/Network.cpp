@@ -175,6 +175,12 @@ void xmrig::Network::onJob(IStrategy *strategy, IClient *client, const Job &job,
 
 void xmrig::Network::onJobResult(const JobResult &result)
 {
+#   ifdef XMRIG_FEATURE_MO_BENCHMARK
+    if (result.clientId == "benchmark") {
+        return;
+    }
+#   endif
+
     if (result.index == 1 && m_donate) {
         m_donate->submit(result);
         return;

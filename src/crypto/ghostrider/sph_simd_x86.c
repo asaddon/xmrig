@@ -1357,25 +1357,25 @@ XMRIG_SIMD_ALIGN16 static const uint32_t HAMSI_ALPHA_F_X86[32] = {
 static inline void hamsi512_block_sse2(__m128i *cv, const uint8_t *buf, const uint32_t *alpha, int rounds)
 {
     const uint32_t *p = HAMSI512_T4[0][buf[0] >> 4];
-    __m128i mv0 = _mm_load_si128((const __m128i *)(p +  0));
-    __m128i mv1 = _mm_load_si128((const __m128i *)(p +  4));
-    __m128i mv2 = _mm_load_si128((const __m128i *)(p +  8));
-    __m128i mv3 = _mm_load_si128((const __m128i *)(p + 12));
+    __m128i mv0 = _mm_loadu_si128((const __m128i *)(p +  0));
+    __m128i mv1 = _mm_loadu_si128((const __m128i *)(p +  4));
+    __m128i mv2 = _mm_loadu_si128((const __m128i *)(p +  8));
+    __m128i mv3 = _mm_loadu_si128((const __m128i *)(p + 12));
 
     p = HAMSI512_T4[1][buf[0] & 0x0F];
-    mv0 = _mm_xor_si128(mv0, _mm_load_si128((const __m128i *)(p +  0)));
-    mv1 = _mm_xor_si128(mv1, _mm_load_si128((const __m128i *)(p +  4)));
-    mv2 = _mm_xor_si128(mv2, _mm_load_si128((const __m128i *)(p +  8)));
-    mv3 = _mm_xor_si128(mv3, _mm_load_si128((const __m128i *)(p + 12)));
+    mv0 = _mm_xor_si128(mv0, _mm_loadu_si128((const __m128i *)(p +  0)));
+    mv1 = _mm_xor_si128(mv1, _mm_loadu_si128((const __m128i *)(p +  4)));
+    mv2 = _mm_xor_si128(mv2, _mm_loadu_si128((const __m128i *)(p +  8)));
+    mv3 = _mm_xor_si128(mv3, _mm_loadu_si128((const __m128i *)(p + 12)));
 
     for (int i = 1; i < 8; ++i) {
         unsigned b = buf[i];
         const uint32_t *hi = HAMSI512_T4[i * 2][b >> 4];
         const uint32_t *lo = HAMSI512_T4[i * 2 + 1][b & 0x0F];
-        mv0 = _mm_xor_si128(mv0, _mm_xor_si128(_mm_load_si128((const __m128i *)(hi +  0)), _mm_load_si128((const __m128i *)(lo +  0))));
-        mv1 = _mm_xor_si128(mv1, _mm_xor_si128(_mm_load_si128((const __m128i *)(hi +  4)), _mm_load_si128((const __m128i *)(lo +  4))));
-        mv2 = _mm_xor_si128(mv2, _mm_xor_si128(_mm_load_si128((const __m128i *)(hi +  8)), _mm_load_si128((const __m128i *)(lo +  8))));
-        mv3 = _mm_xor_si128(mv3, _mm_xor_si128(_mm_load_si128((const __m128i *)(hi + 12)), _mm_load_si128((const __m128i *)(lo + 12))));
+        mv0 = _mm_xor_si128(mv0, _mm_xor_si128(_mm_loadu_si128((const __m128i *)(hi +  0)), _mm_loadu_si128((const __m128i *)(lo +  0))));
+        mv1 = _mm_xor_si128(mv1, _mm_xor_si128(_mm_loadu_si128((const __m128i *)(hi +  4)), _mm_loadu_si128((const __m128i *)(lo +  4))));
+        mv2 = _mm_xor_si128(mv2, _mm_xor_si128(_mm_loadu_si128((const __m128i *)(hi +  8)), _mm_loadu_si128((const __m128i *)(lo +  8))));
+        mv3 = _mm_xor_si128(mv3, _mm_xor_si128(_mm_loadu_si128((const __m128i *)(hi + 12)), _mm_loadu_si128((const __m128i *)(lo + 12))));
     }
 
     __m128i r0a = _mm_unpacklo_epi64(mv0, cv[0]);
@@ -1389,14 +1389,14 @@ static inline void hamsi512_block_sse2(__m128i *cv, const uint8_t *buf, const ui
     const __m128i ones = _mm_set1_epi32(-1);
 
     for (int r = 0; r < rounds; ++r) {
-        r0a = _mm_xor_si128(r0a, _mm_xor_si128(_mm_load_si128((const __m128i *)(alpha +  0)), _mm_set_epi32(0, 0, r, 0)));
-        r0b = _mm_xor_si128(r0b, _mm_load_si128((const __m128i *)(alpha +  4)));
-        r1a = _mm_xor_si128(r1a, _mm_load_si128((const __m128i *)(alpha +  8)));
-        r1b = _mm_xor_si128(r1b, _mm_load_si128((const __m128i *)(alpha + 12)));
-        r2a = _mm_xor_si128(r2a, _mm_load_si128((const __m128i *)(alpha + 16)));
-        r2b = _mm_xor_si128(r2b, _mm_load_si128((const __m128i *)(alpha + 20)));
-        r3a = _mm_xor_si128(r3a, _mm_load_si128((const __m128i *)(alpha + 24)));
-        r3b = _mm_xor_si128(r3b, _mm_load_si128((const __m128i *)(alpha + 28)));
+        r0a = _mm_xor_si128(r0a, _mm_xor_si128(_mm_loadu_si128((const __m128i *)(alpha +  0)), _mm_set_epi32(0, 0, r, 0)));
+        r0b = _mm_xor_si128(r0b, _mm_loadu_si128((const __m128i *)(alpha +  4)));
+        r1a = _mm_xor_si128(r1a, _mm_loadu_si128((const __m128i *)(alpha +  8)));
+        r1b = _mm_xor_si128(r1b, _mm_loadu_si128((const __m128i *)(alpha + 12)));
+        r2a = _mm_xor_si128(r2a, _mm_loadu_si128((const __m128i *)(alpha + 16)));
+        r2b = _mm_xor_si128(r2b, _mm_loadu_si128((const __m128i *)(alpha + 20)));
+        r3a = _mm_xor_si128(r3a, _mm_loadu_si128((const __m128i *)(alpha + 24)));
+        r3b = _mm_xor_si128(r3b, _mm_loadu_si128((const __m128i *)(alpha + 28)));
 
         HAMSI_SBOX_SSE2(r0a, r1a, r2a, r3a, ones);
         HAMSI_SBOX_SSE2(r0b, r1b, r2b, r3b, ones);
@@ -1453,10 +1453,10 @@ static inline void hamsi512_block_sse2(__m128i *cv, const uint8_t *buf, const ui
 void xmrig_hamsi512_sse2(const uint8_t *data, size_t size, uint8_t *output)
 {
     __m128i cv[4];
-    cv[0] = _mm_load_si128((const __m128i *)(HAMSI_IV512_X86 +  0));
-    cv[1] = _mm_load_si128((const __m128i *)(HAMSI_IV512_X86 +  4));
-    cv[2] = _mm_load_si128((const __m128i *)(HAMSI_IV512_X86 +  8));
-    cv[3] = _mm_load_si128((const __m128i *)(HAMSI_IV512_X86 + 12));
+    cv[0] = _mm_loadu_si128((const __m128i *)(HAMSI_IV512_X86 +  0));
+    cv[1] = _mm_loadu_si128((const __m128i *)(HAMSI_IV512_X86 +  4));
+    cv[2] = _mm_loadu_si128((const __m128i *)(HAMSI_IV512_X86 +  8));
+    cv[3] = _mm_loadu_si128((const __m128i *)(HAMSI_IV512_X86 + 12));
 
     size_t rem = size;
     const uint8_t *p = data;
@@ -1771,8 +1771,8 @@ XMRIG_SIMD_ALIGN16 static const uint64_t JH_IV512_X86[16] = {
 #define JH_W6_SSE2(x) (x) = _mm_shuffle_epi32((x), _MM_SHUFFLE(1, 0, 3, 2))
 
 #define JH_ROUND_SSE2(r, wn) do { \
-    JH_S_SSE2(h0, h2, h4, h6, _mm_load_si128((const __m128i *)(JH_C_X86 + (r) * 4)), ones); \
-    JH_S_SSE2(h1, h3, h5, h7, _mm_load_si128((const __m128i *)(JH_C_X86 + (r) * 4 + 2)), ones); \
+    JH_S_SSE2(h0, h2, h4, h6, _mm_loadu_si128((const __m128i *)(JH_C_X86 + (r) * 4)), ones); \
+    JH_S_SSE2(h1, h3, h5, h7, _mm_loadu_si128((const __m128i *)(JH_C_X86 + (r) * 4 + 2)), ones); \
     JH_L_SSE2(h0, h2, h4, h6, h1, h3, h5, h7); \
     JH_W##wn##_SSE2(h1); \
     JH_W##wn##_SSE2(h3); \
@@ -1836,7 +1836,7 @@ void xmrig_jh512_sse2(const uint8_t *data, size_t size, uint8_t *output)
 {
     __m128i H[8];
     for (int i = 0; i < 8; ++i) {
-        H[i] = _mm_load_si128((const __m128i *)(JH_IV512_X86 + i * 2));
+        H[i] = _mm_loadu_si128((const __m128i *)(JH_IV512_X86 + i * 2));
     }
 
     size_t rem = size;
