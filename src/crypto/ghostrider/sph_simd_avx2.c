@@ -1958,6 +1958,371 @@ void xmrig_hamsi512_x2_avx2(
     }
 }
 
+/* =========================================================================
+ * 10. 2-Way AVX2 SIMD-512 (dual 256-point NTT mod 257 + dual 128-bit Feistel)
+ * ========================================================================= */
+
+static const int16_t SIMD_TW16_AVX2[16] = {
+       1,   60,    2,  120,    4,  -17,    8,  -34,
+      16,  -68,   32,  121,   64,  -15,  128,  -30
+};
+
+static const int16_t SIMD_TW32_AVX2[32] = {
+       1,   46,   60,  -67,    2,   92,  120,  123,
+       4,  -73,  -17,  -11,    8,  111,  -34,  -22,
+      16,  -35,  -68,  -44,   32,  -70,  121,  -88,
+      64,  117,  -15,   81,  128,  -23,  -30,  -95
+};
+
+static const int16_t SIMD_TW64_AVX2[64] = {
+       1, -118,   46,  -31,   60,  116,  -67,  -61,
+       2,   21,   92,  -62,  120,  -25,  123, -122,
+       4,   42,  -73, -124,  -17,  -50,  -11,   13,
+       8,   84,  111,    9,  -34, -100,  -22,   26,
+      16,  -89,  -35,   18,  -68,   57,  -44,   52,
+      32,   79,  -70,   36,  121,  114,  -88,  104,
+      64,  -99,  117,   72,  -15,  -29,   81,  -49,
+     128,   59,  -23, -113,  -30,  -58,  -95,  -98
+};
+
+static const int16_t SIMD_TW128_AVX2[128] = {
+       1,   41, -118,   45,   46,   87,  -31,   14,
+      60, -110,  116, -127,  -67,   80,  -61,   69,
+       2,   82,   21,   90,   92,  -83,  -62,   28,
+     120,   37,  -25,    3,  123,  -97, -122, -119,
+       4,  -93,   42,  -77,  -73,   91, -124,   56,
+     -17,   74,  -50,    6,  -11,   63,   13,   19,
+       8,   71,   84,  103,  111,  -75,    9,  112,
+     -34, -109, -100,   12,  -22,  126,   26,   38,
+      16, -115,  -89,  -51,  -35,  107,   18,  -33,
+     -68,   39,   57,   24,  -44,   -5,   52,   76,
+      32,   27,   79, -102,  -70,  -43,   36,  -66,
+     121,   78,  114,   48,  -88,  -10,  104, -105,
+      64,   54,  -99,   53,  117,  -86,   72,  125,
+     -15, -101,  -29,   96,   81,  -20,  -49,   47,
+     128,  108,   59,  106,  -23,   85, -113,   -7,
+     -30,   55,  -58,  -65,  -95,  -40,  -98,   94
+};
+
+static const int16_t SIMD_YOFF_N_AVX2[256] = {
+       1,  -94,   98,   40,   95,   65,   58,  -55,   30,    7,  113,  -85,   23, -106,  -59, -108,
+    -128,  -47,   49,   20,  -81,  -96,   29,  101,   15, -125,  -72,   86, -117,  -53,   99,  -54,
+     -64,  105, -104,   10,   88,  -48, -114,  -78, -121,   66,  -36,   43,   70,  102,  -79,  -27,
+     -32,  -76,  -52,    5,   44,  -24,  -57,  -39,   68,   33,  -18, -107,   35,   51,   89,  115,
+     -16,  -38,  -26, -126,   22,  -12,  100,  109,   34, -112,   -9,   75, -111, -103,  -84,  -71,
+      -8,  -19,  -13,  -63,   11,   -6,   50,  -74,   17,  -56,  124,  -91,   73,   77,  -42,   93,
+      -4,  119,  122,   97, -123,   -3,   25,  -37, -120,  -28,   62,   83,  -92,  -90,  -21,  -82,
+      -2,  -69,   61,  -80,   67,  127, -116,  110,  -60,  -14,   31,  -87,  -46,  -45,  118,  -41,
+      -1,   94,  -98,  -40,  -95,  -65,  -58,   55,  -30,   -7, -113,   85,  -23,  106,   59,  108,
+     128,   47,  -49,  -20,   81,   96,  -29, -101,  -15,  125,   72,  -86,  117,   53,  -99,   54,
+      64, -105,  104,  -10,  -88,   48,  114,   78,  121,  -66,   36,  -43,  -70, -102,   79,   27,
+      32,   76,   52,   -5,  -44,   24,   57,   39,  -68,  -33,   18,  107,  -35,  -51,  -89, -115,
+      16,   38,   26,  126,  -22,   12, -100, -109,  -34,  112,    9,  -75,  111,  103,   84,   71,
+       8,   19,   13,   63,  -11,    6,  -50,   74,  -17,   56, -124,   91,  -73,  -77,   42,  -93,
+       4, -119, -122,  -97,  123,    3,  -25,   37,  120,   28,  -62,  -83,   92,   90,   21,   82,
+       2,   69,  -61,   80,  -67, -127,  116, -110,   60,   14,  -31,   87,   46,   45, -118,   41
+};
+
+static const int16_t SIMD_YOFF_F_AVX2[256] = {
+       2,  -54, -101,   47,  118,  -43,  107,  106,   45,   93,  -45,   20,  111,   73,  -95,   -6,
+      97,  -42,   -8,   53,  -46,   19,    3,   89,   49,  -50,  101,   67, -106, -127,  -34,   23,
+     -68,  -55,  -79,  -18,   -4,  127,  -53,   49,   76,  -21,   82, -120,  -25, -100,   65,   79,
+      96,  -96,  -81, -127,  -96,   30,   47,    9,  -68,  -10,   61,  -31,   -9,   90,  107,   64,
+       0,   88, -126,  -14, -124,   59,  113,  115,   17,  -21,   33,  -44,   12,  -66,  111,   19,
+      -6,   61,  103,  -49,   57,   35, -109,   -9,   47,  116,   65,  119,   -8,  -79, -114,   40,
+     -68, -128,    8,  -94,  -53,  -30,  -27,  -61,  -52,  122, -106,   45,  -70,   19,  -30,   72,
+     -10,  125,  111,  121, -117,  -37,    6,  107,   77,   69,   10,  101,   21,   65, -108,  -86,
+      -2,   54,  101,  -47, -118,   43, -107, -106,  -45,  -93,   45,  -20, -111,  -73,   95,    6,
+     -97,   42,    8,  -53,   46,  -19,   -3,  -89,  -49,   50, -101,  -67,  106,  127,   34,  -23,
+      68,   55,   79,   18,    4, -127,   53,  -49,  -76,   21,  -82,  120,   25,  100,  -65,  -79,
+     -96,   96,   81,  127,   96,  -30,  -47,   -9,   68,   10,  -61,   31,    9,  -90, -107,  -64,
+       0,  -88,  126,   14,  124,  -59, -113, -115,  -17,   21,  -33,   44,  -12,   66, -111,  -19,
+       6,  -61, -103,   49,  -57,  -35,  109,    9,  -47, -116,  -65, -119,    8,   79,  114,  -40,
+      68,  128,   -8,   94,   53,   30,   27,   61,   52, -122,  106,  -45,   70,  -19,   30,  -72,
+      10, -125, -111, -121,  117,   37,   -6, -107,  -77,  -69,  -10, -101,  -21,  -65,  108,   86
+};
+
+static const uint32_t SIMD_IV512_AVX2[32] = {
+    0x0BA16B95U, 0x72F999ADU, 0x9FECC2AEU, 0xBA3264FCU,
+    0x5E894929U, 0x8E9F30E5U, 0x2F1DAA37U, 0xF0F2C558U,
+    0xAC506643U, 0xA90635A5U, 0xE25B878BU, 0xAAB7878FU,
+    0x88817F7AU, 0x0A02892BU, 0x559A7550U, 0x598F657EU,
+    0x7EEF60A1U, 0x6B70E3E8U, 0x9C1714D1U, 0xB958E2A8U,
+    0xAB02675EU, 0xED1C014FU, 0xCD8D65BBU, 0xFDB7A257U,
+    0x09254899U, 0xD699C7BCU, 0x9019B6DCU, 0x2B9022E4U,
+    0x8FA14956U, 0x21BF9BD3U, 0xB94D0943U, 0x6FFDDC22U
+};
+
+static inline __m256i simd_red257_s16_avx2(__m256i x)
+{
+    const __m256i lo = _mm256_and_si256(x, _mm256_set1_epi16(0x00FF));
+    const __m256i hi = _mm256_srai_epi16(x, 8);
+    const __m256i y  = _mm256_sub_epi16(lo, hi);
+    const __m256i gt = _mm256_cmpgt_epi16(y, _mm256_set1_epi16(128));
+    return _mm256_sub_epi16(y, _mm256_and_si256(gt, _mm256_set1_epi16(257)));
+}
+
+static inline __m128i simd_fft8_lane(const uint8_t *x, size_t xb, size_t xs)
+{
+    const int32_t x0 = x[xb];
+    const int32_t x1 = x[xb + xs];
+    const int32_t x2 = x[xb + 2 * xs];
+    const int32_t x3 = x[xb + 3 * xs];
+    const int32_t a0 = x0 + x2;
+    const int32_t a1 = x0 + (x2 << 4);
+    const int32_t a2 = x0 - x2;
+    const int32_t a3 = x0 - (x2 << 4);
+    const int32_t b0 = x1 + x3;
+    const int32_t t1 = (x1 << 2) + (x3 << 6);
+    const int32_t b1 = (t1 & 0xFF) - (t1 >> 8);
+    const int32_t b2 = (x1 << 4) - (x3 << 4);
+    const int32_t t3 = (x1 << 6) + (x3 << 2);
+    const int32_t b3 = (t3 & 0xFF) - (t3 >> 8);
+    return _mm_setr_epi16(
+        (int16_t)(a0 + b0), (int16_t)(a1 + b1), (int16_t)(a2 + b2), (int16_t)(a3 + b3),
+        (int16_t)(a0 - b0), (int16_t)(a1 - b1), (int16_t)(a2 - b2), (int16_t)(a3 - b3));
+}
+
+static inline __m256i simd_fft8_vec_x2(const uint8_t *x0, const uint8_t *x1, size_t xb, size_t xs)
+{
+    const __m128i lo = simd_fft8_lane(x0, xb, xs);
+    const __m128i hi = simd_fft8_lane(x1, xb, xs);
+    return simd_red257_s16_avx2(_mm256_inserti128_si256(_mm256_castsi128_si256(lo), hi, 1));
+}
+
+static inline void simd_fft16_vec_x2(const uint8_t *x0, const uint8_t *x1, size_t xb, size_t xs, __m256i *qv)
+{
+    const __m256i pow2 = _mm256_setr_epi16(
+        1, 2, 4, 8, 16, 32, 64, 128,
+        1, 2, 4, 8, 16, 32, 64, 128);
+    const __m256i d1 = simd_fft8_vec_x2(x0, x1, xb, xs << 1);
+    const __m256i d2 = simd_fft8_vec_x2(x0, x1, xb + xs, xs << 1);
+    const __m256i t  = simd_red257_s16_avx2(_mm256_mullo_epi16(d2, pow2));
+    qv[0] = simd_red257_s16_avx2(_mm256_add_epi16(d1, t));
+    qv[1] = simd_red257_s16_avx2(_mm256_sub_epi16(d1, t));
+}
+
+static inline void simd_fft_stage_x2(__m256i *qv, size_t base, size_t half_vecs, const int16_t *tw)
+{
+    for (size_t u = 0; u < half_vecs; ++u) {
+        const __m256i m = qv[base + u];
+        const __m256i n = qv[base + u + half_vecs];
+        const __m256i w = bcast_128(tw + u * 8);
+        const __m256i t = simd_red257_s16_avx2(_mm256_mullo_epi16(n, w));
+        qv[base + u]             = simd_red257_s16_avx2(_mm256_add_epi16(m, t));
+        qv[base + u + half_vecs] = simd_red257_s16_avx2(_mm256_sub_epi16(m, t));
+    }
+}
+
+static void simd_fft256_x2_avx2(const uint8_t *x0, const uint8_t *x1, int last, __m256i qv[32])
+{
+    static const uint8_t LEAF_OFF[16] = {
+        0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15
+    };
+    for (size_t i = 0; i < 16; ++i) {
+        simd_fft16_vec_x2(x0, x1, LEAF_OFF[i], 16, qv + i * 2);
+    }
+    for (size_t b = 0; b < 32; b += 4) {
+        simd_fft_stage_x2(qv, b, 2, SIMD_TW16_AVX2);
+    }
+    for (size_t b = 0; b < 32; b += 8) {
+        simd_fft_stage_x2(qv, b, 4, SIMD_TW32_AVX2);
+    }
+    simd_fft_stage_x2(qv,  0, 8, SIMD_TW64_AVX2);
+    simd_fft_stage_x2(qv, 16, 8, SIMD_TW64_AVX2);
+    simd_fft_stage_x2(qv,  0, 16, SIMD_TW128_AVX2);
+
+    const int16_t *yoff = last ? SIMD_YOFF_F_AVX2 : SIMD_YOFF_N_AVX2;
+    for (size_t i = 0; i < 32; ++i) {
+        const __m256i y = bcast_128(yoff + i * 8);
+        qv[i] = simd_red257_s16_avx2(_mm256_add_epi16(qv[i], y));
+    }
+}
+
+static inline __m256i simd_if_avx2(__m256i a, __m256i b, __m256i c)
+{
+    return _mm256_xor_si256(_mm256_and_si256(_mm256_xor_si256(b, c), a), c);
+}
+
+static inline __m256i simd_maj_avx2(__m256i a, __m256i b, __m256i c)
+{
+    return _mm256_or_si256(_mm256_and_si256(a, b), _mm256_and_si256(_mm256_or_si256(a, b), c));
+}
+
+static inline void simd_perm_pp8_avx2(int pp8, __m256i t0, __m256i t1, __m256i *o0, __m256i *o1)
+{
+    if (pp8 & 4) {
+        __m256i tmp = t0; t0 = t1; t1 = tmp;
+    }
+    switch (pp8 & 3) {
+    case 1:
+        *o0 = _mm256_shuffle_epi32(t0, _MM_SHUFFLE(2, 3, 0, 1));
+        *o1 = _mm256_shuffle_epi32(t1, _MM_SHUFFLE(2, 3, 0, 1));
+        break;
+    case 2:
+        *o0 = _mm256_shuffle_epi32(t0, _MM_SHUFFLE(1, 0, 3, 2));
+        *o1 = _mm256_shuffle_epi32(t1, _MM_SHUFFLE(1, 0, 3, 2));
+        break;
+    case 3:
+        *o0 = _mm256_shuffle_epi32(t0, _MM_SHUFFLE(0, 1, 2, 3));
+        *o1 = _mm256_shuffle_epi32(t1, _MM_SHUFFLE(0, 1, 2, 3));
+        break;
+    default:
+        *o0 = t0;
+        *o1 = t1;
+        break;
+    }
+}
+
+#define SIMD_STEP_IF_AVX2(w0, w1, r, s, pp8) do { \
+    const __m256i tA0 = rotl32_avx2(A0, (r)); \
+    const __m256i tA1 = rotl32_avx2(A1, (r)); \
+    __m256i pA0, pA1; \
+    simd_perm_pp8_avx2((pp8), tA0, tA1, &pA0, &pA1); \
+    const __m256i tt0 = _mm256_add_epi32(_mm256_add_epi32(D0, (w0)), simd_if_avx2(A0, B0, C0)); \
+    const __m256i tt1 = _mm256_add_epi32(_mm256_add_epi32(D1, (w1)), simd_if_avx2(A1, B1, C1)); \
+    A0 = _mm256_add_epi32(rotl32_avx2(tt0, (s)), pA0); \
+    A1 = _mm256_add_epi32(rotl32_avx2(tt1, (s)), pA1); \
+    D0 = C0; D1 = C1; C0 = B0; C1 = B1; B0 = tA0; B1 = tA1; \
+} while (0)
+
+#define SIMD_STEP_MAJ_AVX2(w0, w1, r, s, pp8) do { \
+    const __m256i tA0 = rotl32_avx2(A0, (r)); \
+    const __m256i tA1 = rotl32_avx2(A1, (r)); \
+    __m256i pA0, pA1; \
+    simd_perm_pp8_avx2((pp8), tA0, tA1, &pA0, &pA1); \
+    const __m256i tt0 = _mm256_add_epi32(_mm256_add_epi32(D0, (w0)), simd_maj_avx2(A0, B0, C0)); \
+    const __m256i tt1 = _mm256_add_epi32(_mm256_add_epi32(D1, (w1)), simd_maj_avx2(A1, B1, C1)); \
+    A0 = _mm256_add_epi32(rotl32_avx2(tt0, (s)), pA0); \
+    A1 = _mm256_add_epi32(rotl32_avx2(tt1, (s)), pA1); \
+    D0 = C0; D1 = C1; C0 = B0; C1 = B1; B0 = tA0; B1 = tA1; \
+} while (0)
+
+static void simd_compress_big_x2_avx2(__m256i S[8], const uint8_t *blk0, const uint8_t *blk1, int last)
+{
+    __m256i qv[32];
+    simd_fft256_x2_avx2(blk0, blk1, last, qv);
+
+    const __m256i S0 = S[0], S1 = S[1], S2 = S[2], S3 = S[3];
+    const __m256i S4 = S[4], S5 = S[5], S6 = S[6], S7 = S[7];
+
+    __m256i A0 = _mm256_xor_si256(S0, load_pair_128(blk0 +   0, blk1 +   0));
+    __m256i A1 = _mm256_xor_si256(S1, load_pair_128(blk0 +  16, blk1 +  16));
+    __m256i B0 = _mm256_xor_si256(S2, load_pair_128(blk0 +  32, blk1 +  32));
+    __m256i B1 = _mm256_xor_si256(S3, load_pair_128(blk0 +  48, blk1 +  48));
+    __m256i C0 = _mm256_xor_si256(S4, load_pair_128(blk0 +  64, blk1 +  64));
+    __m256i C1 = _mm256_xor_si256(S5, load_pair_128(blk0 +  80, blk1 +  80));
+    __m256i D0 = _mm256_xor_si256(S6, load_pair_128(blk0 +  96, blk1 +  96));
+    __m256i D1 = _mm256_xor_si256(S7, load_pair_128(blk0 + 112, blk1 + 112));
+
+    const __m256i m185 = _mm256_set1_epi16(185);
+    const __m256i m233 = _mm256_set1_epi16(233);
+    __m256i q185[32], q233[32];
+    for (size_t i = 0; i < 32; ++i) {
+        q185[i] = _mm256_mullo_epi16(qv[i], m185);
+        q233[i] = _mm256_mullo_epi16(qv[i], m233);
+    }
+
+    /* Round 0 */
+    SIMD_STEP_IF_AVX2 (q185[ 8], q185[ 9],  3, 23, 1);
+    SIMD_STEP_IF_AVX2 (q185[12], q185[13], 23, 17, 6);
+    SIMD_STEP_IF_AVX2 (q185[ 0], q185[ 1], 17, 27, 2);
+    SIMD_STEP_IF_AVX2 (q185[ 4], q185[ 5], 27,  3, 3);
+    SIMD_STEP_MAJ_AVX2(q185[14], q185[15],  3, 23, 5);
+    SIMD_STEP_MAJ_AVX2(q185[10], q185[11], 23, 17, 7);
+    SIMD_STEP_MAJ_AVX2(q185[ 6], q185[ 7], 17, 27, 4);
+    SIMD_STEP_MAJ_AVX2(q185[ 2], q185[ 3], 27,  3, 1);
+
+    /* Round 1 */
+    SIMD_STEP_IF_AVX2 (q185[30], q185[31], 28, 19, 6);
+    SIMD_STEP_IF_AVX2 (q185[22], q185[23], 19, 22, 2);
+    SIMD_STEP_IF_AVX2 (q185[24], q185[25], 22,  7, 3);
+    SIMD_STEP_IF_AVX2 (q185[16], q185[17],  7, 28, 5);
+    SIMD_STEP_MAJ_AVX2(q185[18], q185[19], 28, 19, 7);
+    SIMD_STEP_MAJ_AVX2(q185[26], q185[27], 19, 22, 4);
+    SIMD_STEP_MAJ_AVX2(q185[20], q185[21], 22,  7, 1);
+    SIMD_STEP_MAJ_AVX2(q185[28], q185[29],  7, 28, 6);
+
+    const __m256i shuf_evod = _mm256_setr_epi8(
+        0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15,
+        0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15);
+    __m256i q233_ev[16], q233_od[16];
+    for (size_t k = 0; k < 16; ++k) {
+        const __m256i t0 = _mm256_shuffle_epi8(q233[2 * k + 0], shuf_evod);
+        const __m256i t1 = _mm256_shuffle_epi8(q233[2 * k + 1], shuf_evod);
+        q233_ev[k] = _mm256_unpacklo_epi64(t0, t1);
+        q233_od[k] = _mm256_unpackhi_epi64(t0, t1);
+    }
+
+    /* Round 2 */
+    SIMD_STEP_IF_AVX2 (_mm256_unpacklo_epi16(q233_ev[1], q233_ev[ 9]), _mm256_unpackhi_epi16(q233_ev[1], q233_ev[ 9]), 29,  9, 2);
+    SIMD_STEP_IF_AVX2 (_mm256_unpacklo_epi16(q233_ev[2], q233_ev[10]), _mm256_unpackhi_epi16(q233_ev[2], q233_ev[10]),  9, 15, 3);
+    SIMD_STEP_IF_AVX2 (_mm256_unpacklo_epi16(q233_ev[7], q233_ev[15]), _mm256_unpackhi_epi16(q233_ev[7], q233_ev[15]), 15,  5, 5);
+    SIMD_STEP_IF_AVX2 (_mm256_unpacklo_epi16(q233_ev[4], q233_ev[12]), _mm256_unpackhi_epi16(q233_ev[4], q233_ev[12]),  5, 29, 7);
+    SIMD_STEP_MAJ_AVX2(_mm256_unpacklo_epi16(q233_ev[6], q233_ev[14]), _mm256_unpackhi_epi16(q233_ev[6], q233_ev[14]), 29,  9, 4);
+    SIMD_STEP_MAJ_AVX2(_mm256_unpacklo_epi16(q233_ev[5], q233_ev[13]), _mm256_unpackhi_epi16(q233_ev[5], q233_ev[13]),  9, 15, 1);
+    SIMD_STEP_MAJ_AVX2(_mm256_unpacklo_epi16(q233_ev[0], q233_ev[ 8]), _mm256_unpackhi_epi16(q233_ev[0], q233_ev[ 8]), 15,  5, 6);
+    SIMD_STEP_MAJ_AVX2(_mm256_unpacklo_epi16(q233_ev[3], q233_ev[11]), _mm256_unpackhi_epi16(q233_ev[3], q233_ev[11]),  5, 29, 2);
+
+    /* Round 3 */
+    SIMD_STEP_IF_AVX2 (_mm256_unpacklo_epi16(q233_od[6], q233_od[14]), _mm256_unpackhi_epi16(q233_od[6], q233_od[14]),  4, 13, 3);
+    SIMD_STEP_IF_AVX2 (_mm256_unpacklo_epi16(q233_od[0], q233_od[ 8]), _mm256_unpackhi_epi16(q233_od[0], q233_od[ 8]), 13, 10, 5);
+    SIMD_STEP_IF_AVX2 (_mm256_unpacklo_epi16(q233_od[1], q233_od[ 9]), _mm256_unpackhi_epi16(q233_od[1], q233_od[ 9]), 10, 25, 7);
+    SIMD_STEP_IF_AVX2 (_mm256_unpacklo_epi16(q233_od[7], q233_od[15]), _mm256_unpackhi_epi16(q233_od[7], q233_od[15]), 25,  4, 4);
+    SIMD_STEP_MAJ_AVX2(_mm256_unpacklo_epi16(q233_od[3], q233_od[11]), _mm256_unpackhi_epi16(q233_od[3], q233_od[11]),  4, 13, 1);
+    SIMD_STEP_MAJ_AVX2(_mm256_unpacklo_epi16(q233_od[5], q233_od[13]), _mm256_unpackhi_epi16(q233_od[5], q233_od[13]), 13, 10, 6);
+    SIMD_STEP_MAJ_AVX2(_mm256_unpacklo_epi16(q233_od[4], q233_od[12]), _mm256_unpackhi_epi16(q233_od[4], q233_od[12]), 10, 25, 2);
+    SIMD_STEP_MAJ_AVX2(_mm256_unpacklo_epi16(q233_od[2], q233_od[10]), _mm256_unpackhi_epi16(q233_od[2], q233_od[10]), 25,  4, 3);
+
+    /* Final 4 feed-forward steps */
+    SIMD_STEP_IF_AVX2(S0, S1,  4, 13, 5);
+    SIMD_STEP_IF_AVX2(S2, S3, 13, 10, 7);
+    SIMD_STEP_IF_AVX2(S4, S5, 10, 25, 4);
+    SIMD_STEP_IF_AVX2(S6, S7, 25,  4, 1);
+
+    S[0] = A0; S[1] = A1; S[2] = B0; S[3] = B1;
+    S[4] = C0; S[5] = C1; S[6] = D0; S[7] = D1;
+}
+
+#undef SIMD_STEP_IF_AVX2
+#undef SIMD_STEP_MAJ_AVX2
+
+void xmrig_simd512_x2_avx2(
+    const uint8_t *in0, const uint8_t *in1, size_t size,
+    uint8_t *out0, uint8_t *out1)
+{
+    __m256i S[8];
+    for (int i = 0; i < 8; ++i) {
+        S[i] = bcast_128(SIMD_IV512_AVX2 + i * 4);
+    }
+
+    const uint64_t total_bits = (uint64_t)size * 8ULL;
+    size_t off = 0;
+    while (size - off >= 128) {
+        simd_compress_big_x2_avx2(S, in0 + off, in1 + off, 0);
+        off += 128;
+    }
+
+    const size_t rem = size - off;
+    uint8_t b0[128], b1[128];
+    if (rem > 0) {
+        memset(b0, 0, sizeof(b0));
+        memset(b1, 0, sizeof(b1));
+        memcpy(b0, in0 + off, rem);
+        memcpy(b1, in1 + off, rem);
+        simd_compress_big_x2_avx2(S, b0, b1, 0);
+    }
+
+    memset(b0, 0, sizeof(b0));
+    store_le64_avx2(b0, total_bits);
+    simd_compress_big_x2_avx2(S, b0, b0, 1);
+
+    for (int i = 0; i < 4; ++i) {
+        _mm_storeu_si128((__m128i *)(out0 + i * 16), _mm256_castsi256_si128(S[i]));
+        _mm_storeu_si128((__m128i *)(out1 + i * 16), _mm256_extracti128_si256(S[i], 1));
+    }
+}
+
 #else
 
 typedef int xmrig_sph_simd_avx2_unused;

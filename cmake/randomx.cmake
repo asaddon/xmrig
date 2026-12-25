@@ -58,6 +58,7 @@ if (WITH_RANDOMX)
         src/crypto/rx/RxVm.cpp
         # MoneroOcean: Panthera/Scala RandomX configuration adds yespower/K12 helpers.
         src/crypto/randomx/panthera/sha256.c
+        src/crypto/randomx/panthera/sha256_simd.c
         src/crypto/randomx/panthera/KangarooTwelve.c
         src/crypto/randomx/panthera/KeccakP-1600-opt64.c
         src/crypto/randomx/panthera/KeccakSpongeWidth1600.c
@@ -141,6 +142,11 @@ if (WITH_RANDOMX)
 
         if (CMAKE_C_COMPILER_ID MATCHES GNU OR CMAKE_C_COMPILER_ID MATCHES Clang)
             set_source_files_properties(src/crypto/randomx/blake2/blake2b_neon.c PROPERTIES COMPILE_FLAGS "-O3")
+            set_source_files_properties(src/crypto/randomx/panthera/sha256_simd.c PROPERTIES COMPILE_FLAGS "-O3 -march=armv8-a+crypto")
+        endif()
+    elseif (NOT XMRIG_ARM AND NOT XMRIG_RISCV AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+        if (CMAKE_C_COMPILER_ID MATCHES GNU OR CMAKE_C_COMPILER_ID MATCHES Clang)
+            set_source_files_properties(src/crypto/randomx/panthera/sha256_simd.c PROPERTIES COMPILE_FLAGS "-O3 -msha -mssse3")
         endif()
     endif()
 

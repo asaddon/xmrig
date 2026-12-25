@@ -183,3 +183,65 @@ void fillAes4Rx4_VAES256(const void *state, size_t outputSize, void *buffer, con
 #undef VAES256_FILL4_ROUND
 	_mm256_zeroupper();
 }
+
+void hashAes1Rx4_VAES256(const void *input, size_t inputSize, void *hash)
+{
+	const uint8_t *inptr = reinterpret_cast<const uint8_t *>(input);
+	const uint8_t *inputEnd = inptr + inputSize;
+
+	const __m256i init01 = _mm256_load_si256(reinterpret_cast<const __m256i *>(AES_HASH_1R_STATE_256));
+	const __m256i init23 = _mm256_load_si256(reinterpret_cast<const __m256i *>(AES_HASH_1R_STATE_256 + 8));
+
+	__m256i enc02 = _mm256_permute2x128_si256(init01, init23, 0x20);
+	__m256i dec13 = _mm256_permute2x128_si256(init01, init23, 0x31);
+
+	while (inptr < inputEnd) {
+		const __m256i s01 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(inptr));
+		const __m256i s23 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(inptr + 32));
+		enc02 = _mm256_aesenc_epi128(enc02, _mm256_permute2x128_si256(s01, s23, 0x20));
+		dec13 = _mm256_aesdec_epi128(dec13, _mm256_permute2x128_si256(s01, s23, 0x31));
+		inptr += 64;
+	}
+
+	const __m256i xkey0 = _mm256_load_si256(reinterpret_cast<const __m256i *>(AES_HASH_1R_XKEY0_256));
+	const __m256i xkey1 = _mm256_load_si256(reinterpret_cast<const __m256i *>(AES_HASH_1R_XKEY1_256));
+
+	enc02 = _mm256_aesenc_epi128(enc02, xkey0);
+	dec13 = _mm256_aesdec_epi128(dec13, xkey0);
+	enc02 = _mm256_aesenc_epi128(enc02, xkey1);
+	dec13 = _mm256_aesdec_epi128(dec13, xkey1);
+
+	_mm256_storeu_si256(reinterpret_cast<__m256i *>(hash),     _mm256_permute2x128_si256(enc02, dec13, 0x20));
+	_mm256_storeu_si256(reinterpret_cast<__m256i *>(hash) + 1, _mm256_permute2x128_si256(enc02, dec13, 0x31));
+
+	_mm256_zeroupper();
+}
+
+void fillAes1Rx4_VAES256(void *state, size_t outputSize, void *buffer)
+{
+	uint8_t *outptr = reinterpret_cast<uint8_t *>(buffer);
+	const uint8_t *outputEnd = outptr + outputSize;
+
+	const __m256i k01 = _mm256_load_si256(reinterpret_cast<const __m256i *>(AES_GEN_1R_KEY_256));
+	const __m256i k23 = _mm256_load_si256(reinterpret_cast<const __m256i *>(AES_GEN_1R_KEY_256 + 8));
+	const __m256i k02 = _mm256_permute2x128_si256(k01, k23, 0x20);
+	const __m256i k13 = _mm256_permute2x128_si256(k01, k23, 0x31);
+
+	const __m256i s01 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(state));
+	const __m256i s23 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(state) + 1);
+	__m256i dec02 = _mm256_permute2x128_si256(s01, s23, 0x20);
+	__m256i enc13 = _mm256_permute2x128_si256(s01, s23, 0x31);
+
+	while (outptr < outputEnd) {
+		dec02 = _mm256_aesdec_epi128(dec02, k02);
+		enc13 = _mm256_aesenc_epi128(enc13, k13);
+		_mm256_storeu_si256(reinterpret_cast<__m256i *>(outptr),      _mm256_permute2x128_si256(dec02, enc13, 0x20));
+		_mm256_storeu_si256(reinterpret_cast<__m256i *>(outptr + 32), _mm256_permute2x128_si256(dec02, enc13, 0x31));
+		outptr += 64;
+	}
+
+	_mm256_storeu_si256(reinterpret_cast<__m256i *>(state),     _mm256_permute2x128_si256(dec02, enc13, 0x20));
+	_mm256_storeu_si256(reinterpret_cast<__m256i *>(state) + 1, _mm256_permute2x128_si256(dec02, enc13, 0x31));
+
+	_mm256_zeroupper();
+}

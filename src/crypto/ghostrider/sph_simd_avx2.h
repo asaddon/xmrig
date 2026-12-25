@@ -75,6 +75,10 @@ void xmrig_luffa512_x2_avx2(
 void xmrig_hamsi512_x2_avx2(
     const uint8_t *in0, const uint8_t *in1, size_t size,
     uint8_t *out0, uint8_t *out1);
+
+void xmrig_simd512_x2_avx2(
+    const uint8_t *in0, const uint8_t *in1, size_t size,
+    uint8_t *out0, uint8_t *out1);
 #endif
 
 #ifdef __cplusplus

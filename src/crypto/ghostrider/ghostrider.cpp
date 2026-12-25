@@ -34,6 +34,8 @@
 #include "sph_whirlpool.h"
 #include "sph_simd_x86.h"
 #include "sph_simd_avx2.h"
+#include "sph_simd_vaes.h"
+#include "sph_simd_avx512.h"
 #include "sph_simd_arm.h"
 #include "base/crypto/keccak_arm_sha3.h"
 
@@ -169,10 +171,175 @@ static inline void run_core_hash_batch(
     size_t begin, size_t end,
     const core_hash_func* core_fn,
     bool has_avx2,
+    bool has_vaes,
+    bool has_avx512,
     bool has_arm_sha3)
 {
     (void)has_avx2;
+    (void)has_vaes;
+    (void)has_avx512;
     (void)has_arm_sha3;
+
+#ifdef XMRIG_GHOSTRIDER_AVX512
+    if (has_avx512) {
+        const size_t count = end - begin;
+        if (count == 8 && (algo == 0 || algo == 1 || algo == 4 || algo == 5 || algo == 13)) {
+            const uint8_t* ins[8] = {
+                input + (begin + 0) * input_size, input + (begin + 1) * input_size,
+                input + (begin + 2) * input_size, input + (begin + 3) * input_size,
+                input + (begin + 4) * input_size, input + (begin + 5) * input_size,
+                input + (begin + 6) * input_size, input + (begin + 7) * input_size
+            };
+            uint8_t* outs[8] = {
+                tmp + (begin + 0) * 64, tmp + (begin + 1) * 64,
+                tmp + (begin + 2) * 64, tmp + (begin + 3) * 64,
+                tmp + (begin + 4) * 64, tmp + (begin + 5) * 64,
+                tmp + (begin + 6) * 64, tmp + (begin + 7) * 64
+            };
+            switch (algo) {
+            case 0:  xmrig_blake512_x8_avx512(ins, input_size, outs); return;
+            case 1:  xmrig_bmw512_x8_avx512(ins, input_size, outs); return;
+            case 4:  xmrig_keccak512_x8_avx512(ins, input_size, outs); return;
+            case 5:  xmrig_skein512_x8_avx512(ins, input_size, outs); return;
+            case 13: xmrig_shabal512_x8_avx512(ins, input_size, outs); return;
+            default: break;
+            }
+        }
+        if ((count & 3) == 0) {
+            switch (algo) {
+            case 2:
+                for (size_t j = begin; j < end; j += 4) {
+                    xmrig_groestl512_x4_vaes512(
+                        input + (j + 0) * input_size, input + (j + 1) * input_size,
+                        input + (j + 2) * input_size, input + (j + 3) * input_size,
+                        input_size,
+                        tmp + (j + 0) * 64, tmp + (j + 1) * 64,
+                        tmp + (j + 2) * 64, tmp + (j + 3) * 64);
+                }
+                return;
+            case 3:
+                for (size_t j = begin; j < end; j += 4) {
+                    xmrig_jh512_x4_avx512(
+                        input + (j + 0) * input_size, input + (j + 1) * input_size,
+                        input + (j + 2) * input_size, input + (j + 3) * input_size,
+                        input_size,
+                        tmp + (j + 0) * 64, tmp + (j + 1) * 64,
+                        tmp + (j + 2) * 64, tmp + (j + 3) * 64);
+                }
+                return;
+            case 6:
+                for (size_t j = begin; j < end; j += 4) {
+                    xmrig_luffa512_x4_avx512(
+                        input + (j + 0) * input_size, input + (j + 1) * input_size,
+                        input + (j + 2) * input_size, input + (j + 3) * input_size,
+                        input_size,
+                        tmp + (j + 0) * 64, tmp + (j + 1) * 64,
+                        tmp + (j + 2) * 64, tmp + (j + 3) * 64);
+                }
+                return;
+            case 7:
+                for (size_t j = begin; j < end; j += 4) {
+                    xmrig_cubehash512_x4_avx512(
+                        input + (j + 0) * input_size, input + (j + 1) * input_size,
+                        input + (j + 2) * input_size, input + (j + 3) * input_size,
+                        input_size,
+                        tmp + (j + 0) * 64, tmp + (j + 1) * 64,
+                        tmp + (j + 2) * 64, tmp + (j + 3) * 64);
+                }
+                return;
+            case 8:
+                for (size_t j = begin; j < end; j += 4) {
+                    xmrig_shavite512_x4_vaes512(
+                        input + (j + 0) * input_size, input + (j + 1) * input_size,
+                        input + (j + 2) * input_size, input + (j + 3) * input_size,
+                        input_size,
+                        tmp + (j + 0) * 64, tmp + (j + 1) * 64,
+                        tmp + (j + 2) * 64, tmp + (j + 3) * 64);
+                }
+                return;
+            case 9:
+                for (size_t j = begin; j < end; j += 4) {
+                    xmrig_simd512_x4_avx512(
+                        input + (j + 0) * input_size, input + (j + 1) * input_size,
+                        input + (j + 2) * input_size, input + (j + 3) * input_size,
+                        input_size,
+                        tmp + (j + 0) * 64, tmp + (j + 1) * 64,
+                        tmp + (j + 2) * 64, tmp + (j + 3) * 64);
+                }
+                return;
+            case 10:
+                for (size_t j = begin; j < end; j += 4) {
+                    xmrig_echo512_x4_vaes512(
+                        input + (j + 0) * input_size, input + (j + 1) * input_size,
+                        input + (j + 2) * input_size, input + (j + 3) * input_size,
+                        input_size,
+                        tmp + (j + 0) * 64, tmp + (j + 1) * 64,
+                        tmp + (j + 2) * 64, tmp + (j + 3) * 64);
+                }
+                return;
+            case 11:
+                for (size_t j = begin; j < end; j += 4) {
+                    xmrig_hamsi512_x4_avx512(
+                        input + (j + 0) * input_size, input + (j + 1) * input_size,
+                        input + (j + 2) * input_size, input + (j + 3) * input_size,
+                        input_size,
+                        tmp + (j + 0) * 64, tmp + (j + 1) * 64,
+                        tmp + (j + 2) * 64, tmp + (j + 3) * 64);
+                }
+                return;
+            case 12:
+                for (size_t j = begin; j < end; j += 4) {
+                    xmrig_fugue512_x4_vaes512(
+                        input + (j + 0) * input_size, input + (j + 1) * input_size,
+                        input + (j + 2) * input_size, input + (j + 3) * input_size,
+                        input_size,
+                        tmp + (j + 0) * 64, tmp + (j + 1) * 64,
+                        tmp + (j + 2) * 64, tmp + (j + 3) * 64);
+                }
+                return;
+            default:
+                break;
+            }
+        }
+    }
+#endif
+
+#ifdef XMRIG_GHOSTRIDER_VAES
+    if (has_vaes && (((end - begin) & 1) == 0)) {
+        switch (algo) {
+        case 2:
+            for (size_t j = begin; j < end; j += 2) {
+                xmrig_groestl512_x2_vaes(
+                    input + (j + 0) * input_size, input + (j + 1) * input_size,
+                    input_size, tmp + (j + 0) * 64, tmp + (j + 1) * 64);
+            }
+            return;
+        case 8:
+            for (size_t j = begin; j < end; j += 2) {
+                xmrig_shavite512_x2_vaes(
+                    input + (j + 0) * input_size, input + (j + 1) * input_size,
+                    input_size, tmp + (j + 0) * 64, tmp + (j + 1) * 64);
+            }
+            return;
+        case 10:
+            for (size_t j = begin; j < end; j += 2) {
+                xmrig_echo512_x2_vaes(
+                    input + (j + 0) * input_size, input + (j + 1) * input_size,
+                    input_size, tmp + (j + 0) * 64, tmp + (j + 1) * 64);
+            }
+            return;
+        case 12:
+            for (size_t j = begin; j < end; j += 2) {
+                xmrig_fugue512_x2_vaes(
+                    input + (j + 0) * input_size, input + (j + 1) * input_size,
+                    input_size, tmp + (j + 0) * 64, tmp + (j + 1) * 64);
+            }
+            return;
+        default:
+            break;
+        }
+    }
+#endif
 
 #ifdef XMRIG_GHOSTRIDER_AVX2
     if (has_avx2) {
@@ -274,6 +441,13 @@ static inline void run_core_hash_batch(
                         input_size, tmp + (j + 0) * 64, tmp + (j + 1) * 64);
                 }
                 return;
+            case 9:
+                for (size_t j = begin; j < end; j += 2) {
+                    xmrig_simd512_x2_avx2(
+                        input + (j + 0) * input_size, input + (j + 1) * input_size,
+                        input_size, tmp + (j + 0) * 64, tmp + (j + 1) * 64);
+                }
+                return;
             case 11:
                 for (size_t j = begin; j < end; j += 2) {
                     xmrig_hamsi512_x2_avx2(
@@ -300,6 +474,50 @@ static inline void run_core_hash_batch(
             xmrig_keccak512_arm_sha3(input + j * input_size, input_size, tmp + j * 64);
         }
         return;
+    }
+#endif
+
+#ifdef XMRIG_GHOSTRIDER_SIMD_ARM64
+    {
+        const size_t count = end - begin;
+        if (algo == 13 && ((count & 3) == 0)) {
+            for (size_t j = begin; j < end; j += 4) {
+                xmrig_shabal512_x4_neon(
+                    input + (j + 0) * input_size, input + (j + 1) * input_size,
+                    input + (j + 2) * input_size, input + (j + 3) * input_size,
+                    input_size,
+                    tmp + (j + 0) * 64, tmp + (j + 1) * 64,
+                    tmp + (j + 2) * 64, tmp + (j + 3) * 64);
+            }
+            return;
+        }
+        if ((count & 1) == 0) {
+            switch (algo) {
+            case 0:
+                for (size_t j = begin; j < end; j += 2) {
+                    xmrig_blake512_x2_neon(
+                        input + (j + 0) * input_size, input + (j + 1) * input_size,
+                        input_size, tmp + (j + 0) * 64, tmp + (j + 1) * 64);
+                }
+                return;
+            case 1:
+                for (size_t j = begin; j < end; j += 2) {
+                    xmrig_bmw512_x2_neon(
+                        input + (j + 0) * input_size, input + (j + 1) * input_size,
+                        input_size, tmp + (j + 0) * 64, tmp + (j + 1) * 64);
+                }
+                return;
+            case 5:
+                for (size_t j = begin; j < end; j += 2) {
+                    xmrig_skein512_x2_neon(
+                        input + (j + 0) * input_size, input + (j + 1) * input_size,
+                        input_size, tmp + (j + 0) * 64, tmp + (j + 1) * 64);
+                }
+                return;
+            default:
+                break;
+            }
+        }
     }
 #endif
 
@@ -825,6 +1043,19 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
 #else
     const bool has_avx2 = false;
 #endif
+#ifdef XMRIG_GHOSTRIDER_VAES
+    const bool has_vaes = Cpu::info()->hasVAES();
+#else
+    const bool has_vaes = false;
+#endif
+#ifdef XMRIG_GHOSTRIDER_AVX512
+    const auto cpu_arch = Cpu::info()->arch();
+    const bool has_avx512 = (cpu_arch == ICpuInfo::ARCH_ZEN4 || cpu_arch == ICpuInfo::ARCH_ZEN5)
+                         && Cpu::info()->has(ICpuInfo::FLAG_AVX512F)
+                         && Cpu::info()->hasVAES();
+#else
+    const bool has_avx512 = false;
+#endif
 #ifdef XMRIG_KECCAK_ARM64
     const bool has_arm_sha3 = xmrig_has_arm_sha3() != 0;
 #else
@@ -837,7 +1068,7 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
     if (helper && (tune[cn_indices[0]].threads == 2) && (tune[cn_indices[1]].threads == 2) && (tune[cn_indices[2]].threads == 2)) {
         constexpr size_t n = N / 2;
 
-        helper->launch_task([av, core_fn, has_avx2, has_arm_sha3, data, size, &ctx_memory, ctx, &cn_indices, &core_indices, &tmp, output, tune]() {
+        helper->launch_task([av, core_fn, has_avx2, has_vaes, has_avx512, has_arm_sha3, data, size, &ctx_memory, ctx, &cn_indices, &core_indices, &tmp, output, tune]() {
 #           ifdef _MSC_VER
             constexpr size_t n = N / 2;
 #           endif
@@ -867,7 +1098,7 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
                 }
 
                 for (size_t i = 0; i < 5; ++i) {
-                    run_core_hash_batch(core_indices[part * 5 + i], input, input_size, tmp, n, N, core_fn, has_avx2, has_arm_sha3);
+                    run_core_hash_batch(core_indices[part * 5 + i], input, input_size, tmp, n, N, core_fn, has_avx2, has_vaes, has_avx512, has_arm_sha3);
                     input = tmp;
                     input_size = 64;
                 }
@@ -909,7 +1140,7 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
             }
 
             for (size_t i = 0; i < 5; ++i) {
-                run_core_hash_batch(core_indices[part * 5 + i], input, input_size, tmp, 0, n, core_fn, has_avx2, has_arm_sha3);
+                run_core_hash_batch(core_indices[part * 5 + i], input, input_size, tmp, 0, n, core_fn, has_avx2, has_vaes, has_avx512, has_arm_sha3);
                 input = tmp;
                 input_size = 64;
             }
@@ -970,12 +1201,12 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
             if (helper && (t.threads == 2)) {
                 n = N / 2;
 
-                helper->launch_task([data, size, n, &cn_indices, &core_indices, part, &tmp, av, core_fn, has_avx2, has_arm_sha3, &t, output, ctx]() {
+                helper->launch_task([data, size, n, &cn_indices, &core_indices, part, &tmp, av, core_fn, has_avx2, has_vaes, has_avx512, has_arm_sha3, &t, output, ctx]() {
                     const uint8_t* input = data;
                     size_t input_size = size;
 
                     for (size_t i = 0; i < 5; ++i) {
-                        run_core_hash_batch(core_indices[part * 5 + i], input, input_size, tmp, n, N, core_fn, has_avx2, has_arm_sha3);
+                        run_core_hash_batch(core_indices[part * 5 + i], input, input_size, tmp, n, N, core_fn, has_avx2, has_vaes, has_avx512, has_arm_sha3);
                         input = tmp;
                         input_size = 64;
                     }
@@ -993,7 +1224,7 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
             }
 
             for (size_t i = 0; i < 5; ++i) {
-                run_core_hash_batch(core_indices[part * 5 + i], data, size, tmp, 0, n, core_fn, has_avx2, has_arm_sha3);
+                run_core_hash_batch(core_indices[part * 5 + i], data, size, tmp, 0, n, core_fn, has_avx2, has_vaes, has_avx512, has_arm_sha3);
                 data = tmp;
                 size = 64;
             }
@@ -1071,6 +1302,19 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
 #else
     const bool has_avx2 = false;
 #endif
+#ifdef XMRIG_GHOSTRIDER_VAES
+    const bool has_vaes = Cpu::info()->hasVAES();
+#else
+    const bool has_vaes = false;
+#endif
+#ifdef XMRIG_GHOSTRIDER_AVX512
+    const auto cpu_arch = Cpu::info()->arch();
+    const bool has_avx512 = (cpu_arch == ICpuInfo::ARCH_ZEN4 || cpu_arch == ICpuInfo::ARCH_ZEN5)
+                         && Cpu::info()->has(ICpuInfo::FLAG_AVX512F)
+                         && Cpu::info()->hasVAES();
+#else
+    const bool has_avx512 = false;
+#endif
 #ifdef XMRIG_KECCAK_ARM64
     const bool has_arm_sha3 = xmrig_has_arm_sha3() != 0;
 #else
@@ -1100,7 +1344,7 @@ void hash_octa(const uint8_t* data, size_t size, uint8_t* output, cryptonight_ct
         }
 
         for (size_t i = 0; i < 5; ++i) {
-            run_core_hash_batch(core_indices[part * 5 + i], data, size, tmp, 0, N, core_fn, has_avx2, has_arm_sha3);
+            run_core_hash_batch(core_indices[part * 5 + i], data, size, tmp, 0, N, core_fn, has_avx2, has_vaes, has_avx512, has_arm_sha3);
             data = tmp;
             size = 64;
         }

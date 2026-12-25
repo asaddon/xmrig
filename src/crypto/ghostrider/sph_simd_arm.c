@@ -1863,6 +1863,711 @@ void xmrig_fugue512_arm(const uint8_t *data, size_t size, uint8_t *output)
 
 #endif /* XMRIG_GHOSTRIDER_AES_ARM64 */
 
+/* =========================================================================
+ * Multi-way Pure-NEON Kernels: Blake-512 x2, BMW-512 x2, Skein-512 x2, Shabal-512 x4
+ * ========================================================================= */
+
+static inline uint32_t load_le32_arm(const uint8_t *p)
+{
+    uint32_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static inline uint64_t load_le64_arm(const uint8_t *p)
+{
+    uint64_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static inline uint64_t load_be64_arm(const uint8_t *p)
+{
+    return ((uint64_t)p[0] << 56) | ((uint64_t)p[1] << 48)
+         | ((uint64_t)p[2] << 40) | ((uint64_t)p[3] << 32)
+         | ((uint64_t)p[4] << 24) | ((uint64_t)p[5] << 16)
+         | ((uint64_t)p[6] <<  8) |  (uint64_t)p[7];
+}
+
+static inline uint64x2_t make_u64x2(uint64_t lo, uint64_t hi)
+{
+    uint64_t tmp[2] = { lo, hi };
+    return vld1q_u64(tmp);
+}
+
+#define ROTL64_NEON(x, n) vsriq_n_u64(vshlq_n_u64((x), (n)), (x), 64 - (n))
+#define ROTR64_NEON(x, n) vsriq_n_u64(vshlq_n_u64((x), 64 - (n)), (x), (n))
+
+/* --- 2-Way NEON Blake-512 --- */
+
+static const uint64_t BLAKE_IV512_ARM[8] = {
+    0x6A09E667F3BCC908ULL, 0xBB67AE8584CAA73BULL,
+    0x3C6EF372FE94F82BULL, 0xA54FF53A5F1D36F1ULL,
+    0x510E527FADE682D1ULL, 0x9B05688C2B3E6C1FULL,
+    0x1F83D9ABFB41BD6BULL, 0x5BE0CD19137E2179ULL
+};
+
+static const uint64_t BLAKE_C512_ARM[16] = {
+    0x243F6A8885A308D3ULL, 0x13198A2E03707344ULL,
+    0xA4093822299F31D0ULL, 0x082EFA98EC4E6C89ULL,
+    0x452821E638D01377ULL, 0xBE5466CF34E90C6CULL,
+    0xC0AC29B7C97C50DDULL, 0x3F84D5B5B5470917ULL,
+    0x9216D5D98979FB1BULL, 0xD1310BA698DFB5ACULL,
+    0x2FFD72DBD01ADFB7ULL, 0xB8E1AFED6A267E96ULL,
+    0xBA7C9045F12C7F99ULL, 0x24A19947B3916CF7ULL,
+    0x0801F2E2858EFC16ULL, 0x636920D871574E69ULL
+};
+
+static const uint8_t BLAKE_SIGMA_ARM[16][16] = {
+    {  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15 },
+    { 14, 10,  4,  8,  9, 15, 13,  6,  1, 12,  0,  2, 11,  7,  5,  3 },
+    { 11,  8, 12,  0,  5,  2, 15, 13, 10, 14,  3,  6,  7,  1,  9,  4 },
+    {  7,  9,  3,  1, 13, 12, 11, 14,  2,  6,  5, 10,  4,  0, 15,  8 },
+    {  9,  0,  5,  7,  2,  4, 10, 15, 14,  1, 11, 12,  6,  8,  3, 13 },
+    {  2, 12,  6, 10,  0, 11,  8,  3,  4, 13,  7,  5, 15, 14,  1,  9 },
+    { 12,  5,  1, 15, 14, 13,  4, 10,  0,  7,  6,  3,  9,  2,  8, 11 },
+    { 13, 11,  7, 14, 12,  1,  3,  9,  5,  0, 15,  4,  8,  6,  2, 10 },
+    {  6, 15, 14,  9, 11,  3,  0,  8, 12,  2, 13,  7,  1,  4, 10,  5 },
+    { 10,  2,  8,  4,  7,  6,  1,  5, 15, 11,  9, 14,  3, 12, 13,  0 },
+    {  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15 },
+    { 14, 10,  4,  8,  9, 15, 13,  6,  1, 12,  0,  2, 11,  7,  5,  3 },
+    { 11,  8, 12,  0,  5,  2, 15, 13, 10, 14,  3,  6,  7,  1,  9,  4 },
+    {  7,  9,  3,  1, 13, 12, 11, 14,  2,  6,  5, 10,  4,  0, 15,  8 },
+    {  9,  0,  5,  7,  2,  4, 10, 15, 14,  1, 11, 12,  6,  8,  3, 13 },
+    {  2, 12,  6, 10,  0, 11,  8,  3,  4, 13,  7,  5, 15, 14,  1,  9 }
+};
+
+#define BLAKE_G_NEON(a, b, c, d, i0, i1) do { \
+    uint64x2_t _mc0 = veorq_u64(M[i0], vdupq_n_u64(BLAKE_C512_ARM[i1])); \
+    (a) = vaddq_u64(vaddq_u64((a), (b)), _mc0); \
+    (d) = vreinterpretq_u64_u32(vrev64q_u32(vreinterpretq_u32_u64(veorq_u64((d), (a))))); \
+    (c) = vaddq_u64((c), (d)); \
+    (b) = ROTR64_NEON(veorq_u64((b), (c)), 25); \
+    uint64x2_t _mc1 = veorq_u64(M[i1], vdupq_n_u64(BLAKE_C512_ARM[i0])); \
+    (a) = vaddq_u64(vaddq_u64((a), (b)), _mc1); \
+    (d) = ROTR64_NEON(veorq_u64((d), (a)), 16); \
+    (c) = vaddq_u64((c), (d)); \
+    (b) = ROTR64_NEON(veorq_u64((b), (c)), 11); \
+} while (0)
+
+static void blake512_compress_x2_neon(
+    uint64x2_t H[8],
+    const uint8_t *b0, const uint8_t *b1,
+    uint64_t t0, uint64_t t1)
+{
+    uint64x2_t M[16];
+    for (int i = 0; i < 16; ++i) {
+        const size_t off = (size_t)i * 8;
+        M[i] = make_u64x2(load_be64_arm(b0 + off), load_be64_arm(b1 + off));
+    }
+
+    uint64x2_t v0  = H[0], v1  = H[1], v2  = H[2], v3  = H[3];
+    uint64x2_t v4  = H[4], v5  = H[5], v6  = H[6], v7  = H[7];
+    uint64x2_t v8  = vdupq_n_u64(BLAKE_C512_ARM[0]);
+    uint64x2_t v9  = vdupq_n_u64(BLAKE_C512_ARM[1]);
+    uint64x2_t v10 = vdupq_n_u64(BLAKE_C512_ARM[2]);
+    uint64x2_t v11 = vdupq_n_u64(BLAKE_C512_ARM[3]);
+    uint64x2_t v12 = vdupq_n_u64(t0 ^ BLAKE_C512_ARM[4]);
+    uint64x2_t v13 = vdupq_n_u64(t0 ^ BLAKE_C512_ARM[5]);
+    uint64x2_t v14 = vdupq_n_u64(t1 ^ BLAKE_C512_ARM[6]);
+    uint64x2_t v15 = vdupq_n_u64(t1 ^ BLAKE_C512_ARM[7]);
+
+    for (int r = 0; r < 16; ++r) {
+        const uint8_t *s = BLAKE_SIGMA_ARM[r];
+        BLAKE_G_NEON(v0, v4, v8,  v12, s[ 0], s[ 1]);
+        BLAKE_G_NEON(v1, v5, v9,  v13, s[ 2], s[ 3]);
+        BLAKE_G_NEON(v2, v6, v10, v14, s[ 4], s[ 5]);
+        BLAKE_G_NEON(v3, v7, v11, v15, s[ 6], s[ 7]);
+        BLAKE_G_NEON(v0, v5, v10, v15, s[ 8], s[ 9]);
+        BLAKE_G_NEON(v1, v6, v11, v12, s[10], s[11]);
+        BLAKE_G_NEON(v2, v7, v8,  v13, s[12], s[13]);
+        BLAKE_G_NEON(v3, v4, v9,  v14, s[14], s[15]);
+    }
+
+    H[0] = veorq_u64(H[0], veorq_u64(v0, v8));
+    H[1] = veorq_u64(H[1], veorq_u64(v1, v9));
+    H[2] = veorq_u64(H[2], veorq_u64(v2, v10));
+    H[3] = veorq_u64(H[3], veorq_u64(v3, v11));
+    H[4] = veorq_u64(H[4], veorq_u64(v4, v12));
+    H[5] = veorq_u64(H[5], veorq_u64(v5, v13));
+    H[6] = veorq_u64(H[6], veorq_u64(v6, v14));
+    H[7] = veorq_u64(H[7], veorq_u64(v7, v15));
+}
+
+#undef BLAKE_G_NEON
+
+void xmrig_blake512_x2_neon(
+    const uint8_t *in0, const uint8_t *in1, size_t size,
+    uint8_t *out0, uint8_t *out1)
+{
+    uint64x2_t H[8];
+    for (int i = 0; i < 8; ++i) {
+        H[i] = vdupq_n_u64(BLAKE_IV512_ARM[i]);
+    }
+
+    size_t off = 0;
+    uint64_t t0 = 0, t1 = 0;
+    while (size - off >= 128) {
+        t0 += 1024;
+        if (t0 < 1024) {
+            ++t1;
+        }
+        blake512_compress_x2_neon(H, in0 + off, in1 + off, t0, t1);
+        off += 128;
+    }
+
+    const size_t rem = size - off;
+    const uint64_t total_bits = (uint64_t)size * 8ULL;
+    uint8_t b0[128], b1[128];
+    memset(b0, 0, 128);
+    memset(b1, 0, 128);
+    if (rem > 0) {
+        memcpy(b0, in0 + off, rem);
+        memcpy(b1, in1 + off, rem);
+    }
+    b0[rem] = 0x80;
+    b1[rem] = 0x80;
+
+    if (rem <= 111) {
+        b0[111] |= 0x01; store_be64_arm(b0 + 120, total_bits);
+        b1[111] |= 0x01; store_be64_arm(b1 + 120, total_bits);
+        const uint64_t ft0 = (rem == 0) ? 0ULL : total_bits;
+        blake512_compress_x2_neon(H, b0, b1, ft0, 0);
+    } else {
+        blake512_compress_x2_neon(H, b0, b1, total_bits, 0);
+        memset(b0, 0, 128);
+        b0[111] = 0x01;
+        store_be64_arm(b0 + 120, total_bits);
+        blake512_compress_x2_neon(H, b0, b0, 0, 0);
+    }
+
+    for (int i = 0; i < 8; ++i) {
+        store_be64_arm(out0 + i * 8, vgetq_lane_u64(H[i], 0));
+        store_be64_arm(out1 + i * 8, vgetq_lane_u64(H[i], 1));
+    }
+}
+
+/* --- 2-Way NEON BMW-512 --- */
+
+static const uint64_t BMW_IV512_ARM[16] = {
+    0x8081828384858687ULL, 0x88898A8B8C8D8E8FULL,
+    0x9091929394959697ULL, 0x98999A9B9C9D9E9FULL,
+    0xA0A1A2A3A4A5A6A7ULL, 0xA8A9AAABACADAEAFULL,
+    0xB0B1B2B3B4B5B6B7ULL, 0xB8B9BABBBCBDBEBFULL,
+    0xC0C1C2C3C4C5C6C7ULL, 0xC8C9CACBCCCDCECFULL,
+    0xD0D1D2D3D4D5D6D7ULL, 0xD8D9DADBDCDDDEDFULL,
+    0xE0E1E2E3E4E5E6E7ULL, 0xE8E9EAEBECEDEEEFULL,
+    0xF0F1F2F3F4F5F6F7ULL, 0xF8F9FAFBFCFDFEFFULL
+};
+
+static const uint64_t BMW_FINAL512_ARM[16] = {
+    0xAAAAAAAAAAAAAAA0ULL, 0xAAAAAAAAAAAAAAA1ULL,
+    0xAAAAAAAAAAAAAAA2ULL, 0xAAAAAAAAAAAAAAA3ULL,
+    0xAAAAAAAAAAAAAAA4ULL, 0xAAAAAAAAAAAAAAA5ULL,
+    0xAAAAAAAAAAAAAAA6ULL, 0xAAAAAAAAAAAAAAA7ULL,
+    0xAAAAAAAAAAAAAAA8ULL, 0xAAAAAAAAAAAAAAA9ULL,
+    0xAAAAAAAAAAAAAAAAULL, 0xAAAAAAAAAAAAAAABULL,
+    0xAAAAAAAAAAAAAAACULL, 0xAAAAAAAAAAAAAAADULL,
+    0xAAAAAAAAAAAAAAAEULL, 0xAAAAAAAAAAAAAAAFULL
+};
+
+static inline uint64x2_t bmw_sb0_neon(uint64x2_t x)
+{
+    return veorq_u64(
+        veorq_u64(vshrq_n_u64(x, 1), vshlq_n_u64(x, 3)),
+        veorq_u64(ROTL64_NEON(x, 4), ROTL64_NEON(x, 37)));
+}
+
+static inline uint64x2_t bmw_sb1_neon(uint64x2_t x)
+{
+    return veorq_u64(
+        veorq_u64(vshrq_n_u64(x, 1), vshlq_n_u64(x, 2)),
+        veorq_u64(ROTL64_NEON(x, 13), ROTL64_NEON(x, 43)));
+}
+
+static inline uint64x2_t bmw_sb2_neon(uint64x2_t x)
+{
+    return veorq_u64(
+        veorq_u64(vshrq_n_u64(x, 2), vshlq_n_u64(x, 1)),
+        veorq_u64(ROTL64_NEON(x, 19), ROTL64_NEON(x, 53)));
+}
+
+static inline uint64x2_t bmw_sb3_neon(uint64x2_t x)
+{
+    return veorq_u64(
+        veorq_u64(vshrq_n_u64(x, 2), vshlq_n_u64(x, 2)),
+        veorq_u64(ROTL64_NEON(x, 28), ROTL64_NEON(x, 59)));
+}
+
+static inline uint64x2_t bmw_sb4_neon(uint64x2_t x) { return veorq_u64(vshrq_n_u64(x, 1), x); }
+static inline uint64x2_t bmw_sb5_neon(uint64x2_t x) { return veorq_u64(vshrq_n_u64(x, 2), x); }
+
+static inline uint64x2_t rotl64_var_neon(uint64x2_t x, int n)
+{
+    int64x2_t shl = vdupq_n_s64(n);
+    int64x2_t shr = vdupq_n_s64(-(64 - n));
+    return vorrq_u64(vshlq_u64(x, shl), vshlq_u64(x, shr));
+}
+
+#define BMW_ADD_N(a, b) vaddq_u64((a), (b))
+#define BMW_SUB_N(a, b) vsubq_u64((a), (b))
+#define BMW_XOR_N(a, b) veorq_u64((a), (b))
+
+static inline uint64x2_t bmw_add_elt_neon(const uint64x2_t M[16], const uint64x2_t H[16], int j)
+{
+    const int i0  = j & 15;
+    const int i3  = (j + 3) & 15;
+    const int i7  = (j + 7) & 15;
+    const int i10 = (j + 10) & 15;
+    const uint64x2_t k = vdupq_n_u64((uint64_t)(j + 16) * 0x0555555555555555ULL);
+    uint64x2_t t = BMW_ADD_N(rotl64_var_neon(M[i0], i0 + 1), rotl64_var_neon(M[i3], i3 + 1));
+    t = BMW_ADD_N(BMW_SUB_N(t, rotl64_var_neon(M[i10], i10 + 1)), k);
+    return BMW_XOR_N(t, H[i7]);
+}
+
+static void bmw512_compress_x2_neon(const uint64x2_t M[16], const uint64x2_t H[16], uint64x2_t dH[16])
+{
+    uint64x2_t X[16];
+    for (int i = 0; i < 16; ++i) {
+        X[i] = BMW_XOR_N(M[i], H[i]);
+    }
+
+    uint64x2_t W[16];
+    W[ 0] = BMW_ADD_N(BMW_ADD_N(BMW_ADD_N(BMW_SUB_N(X[ 5], X[ 7]), X[10]), X[13]), X[14]);
+    W[ 1] = BMW_SUB_N(BMW_ADD_N(BMW_ADD_N(BMW_SUB_N(X[ 6], X[ 8]), X[11]), X[14]), X[15]);
+    W[ 2] = BMW_ADD_N(BMW_SUB_N(BMW_ADD_N(BMW_ADD_N(X[ 0], X[ 7]), X[ 9]), X[12]), X[15]);
+    W[ 3] = BMW_ADD_N(BMW_SUB_N(BMW_ADD_N(BMW_SUB_N(X[ 0], X[ 1]), X[ 8]), X[10]), X[13]);
+    W[ 4] = BMW_SUB_N(BMW_SUB_N(BMW_ADD_N(BMW_ADD_N(X[ 1], X[ 2]), X[ 9]), X[11]), X[14]);
+    W[ 5] = BMW_ADD_N(BMW_SUB_N(BMW_ADD_N(BMW_SUB_N(X[ 3], X[ 2]), X[10]), X[12]), X[15]);
+    W[ 6] = BMW_ADD_N(BMW_SUB_N(BMW_SUB_N(BMW_SUB_N(X[ 4], X[ 0]), X[ 3]), X[11]), X[13]);
+    W[ 7] = BMW_SUB_N(BMW_SUB_N(BMW_SUB_N(BMW_SUB_N(X[ 1], X[ 4]), X[ 5]), X[12]), X[14]);
+    W[ 8] = BMW_SUB_N(BMW_ADD_N(BMW_SUB_N(BMW_SUB_N(X[ 2], X[ 5]), X[ 6]), X[13]), X[15]);
+    W[ 9] = BMW_ADD_N(BMW_SUB_N(BMW_ADD_N(BMW_SUB_N(X[ 0], X[ 3]), X[ 6]), X[ 7]), X[14]);
+    W[10] = BMW_ADD_N(BMW_SUB_N(BMW_SUB_N(BMW_SUB_N(X[ 8], X[ 1]), X[ 4]), X[ 7]), X[15]);
+    W[11] = BMW_ADD_N(BMW_SUB_N(BMW_SUB_N(BMW_SUB_N(X[ 8], X[ 0]), X[ 2]), X[ 5]), X[ 9]);
+    W[12] = BMW_ADD_N(BMW_SUB_N(BMW_SUB_N(BMW_ADD_N(X[ 1], X[ 3]), X[ 6]), X[ 9]), X[10]);
+    W[13] = BMW_ADD_N(BMW_ADD_N(BMW_ADD_N(BMW_ADD_N(X[ 2], X[ 4]), X[ 7]), X[10]), X[11]);
+    W[14] = BMW_SUB_N(BMW_SUB_N(BMW_ADD_N(BMW_SUB_N(X[ 3], X[ 5]), X[ 8]), X[11]), X[12]);
+    W[15] = BMW_ADD_N(BMW_SUB_N(BMW_SUB_N(BMW_SUB_N(X[12], X[ 4]), X[ 6]), X[ 9]), X[13]);
+
+    uint64x2_t Q[32];
+    for (int u = 0; u < 15; u += 5) {
+        Q[u + 0] = BMW_ADD_N(bmw_sb0_neon(W[u + 0]), H[u + 1]);
+        Q[u + 1] = BMW_ADD_N(bmw_sb1_neon(W[u + 1]), H[u + 2]);
+        Q[u + 2] = BMW_ADD_N(bmw_sb2_neon(W[u + 2]), H[u + 3]);
+        Q[u + 3] = BMW_ADD_N(bmw_sb3_neon(W[u + 3]), H[u + 4]);
+        Q[u + 4] = BMW_ADD_N(bmw_sb4_neon(W[u + 4]), H[u + 5]);
+    }
+    Q[15] = BMW_ADD_N(bmw_sb0_neon(W[15]), H[0]);
+
+    for (int i = 16; i < 18; ++i) {
+        uint64x2_t acc = bmw_add_elt_neon(M, H, i - 16);
+        acc = BMW_ADD_N(acc, BMW_ADD_N(BMW_ADD_N(bmw_sb1_neon(Q[i - 16]), bmw_sb2_neon(Q[i - 15])),
+                                       BMW_ADD_N(bmw_sb3_neon(Q[i - 14]), bmw_sb0_neon(Q[i - 13]))));
+        acc = BMW_ADD_N(acc, BMW_ADD_N(BMW_ADD_N(bmw_sb1_neon(Q[i - 12]), bmw_sb2_neon(Q[i - 11])),
+                                       BMW_ADD_N(bmw_sb3_neon(Q[i - 10]), bmw_sb0_neon(Q[i -  9]))));
+        acc = BMW_ADD_N(acc, BMW_ADD_N(BMW_ADD_N(bmw_sb1_neon(Q[i -  8]), bmw_sb2_neon(Q[i -  7])),
+                                       BMW_ADD_N(bmw_sb3_neon(Q[i -  6]), bmw_sb0_neon(Q[i -  5]))));
+        acc = BMW_ADD_N(acc, BMW_ADD_N(BMW_ADD_N(bmw_sb1_neon(Q[i -  4]), bmw_sb2_neon(Q[i -  3])),
+                                       BMW_ADD_N(bmw_sb3_neon(Q[i -  2]), bmw_sb0_neon(Q[i -  1]))));
+        Q[i] = acc;
+    }
+
+    for (int i = 18; i < 32; ++i) {
+        uint64x2_t acc = bmw_add_elt_neon(M, H, i - 16);
+        acc = BMW_ADD_N(acc, BMW_ADD_N(BMW_ADD_N(Q[i - 16], ROTL64_NEON(Q[i - 15],  5)),
+                                       BMW_ADD_N(Q[i - 14], ROTL64_NEON(Q[i - 13], 11))));
+        acc = BMW_ADD_N(acc, BMW_ADD_N(BMW_ADD_N(Q[i - 12], ROTL64_NEON(Q[i - 11], 27)),
+                                       BMW_ADD_N(Q[i - 10], ROTL64_NEON(Q[i -  9], 32))));
+        acc = BMW_ADD_N(acc, BMW_ADD_N(BMW_ADD_N(Q[i -  8], ROTL64_NEON(Q[i -  7], 37)),
+                                       BMW_ADD_N(Q[i -  6], ROTL64_NEON(Q[i -  5], 43))));
+        acc = BMW_ADD_N(acc, BMW_ADD_N(BMW_ADD_N(Q[i -  4], ROTL64_NEON(Q[i -  3], 53)),
+                                       BMW_ADD_N(bmw_sb4_neon(Q[i - 2]), bmw_sb5_neon(Q[i - 1]))));
+        Q[i] = acc;
+    }
+
+    uint64x2_t xl = BMW_XOR_N(BMW_XOR_N(BMW_XOR_N(Q[16], Q[17]), BMW_XOR_N(Q[18], Q[19])),
+                              BMW_XOR_N(BMW_XOR_N(Q[20], Q[21]), BMW_XOR_N(Q[22], Q[23])));
+    uint64x2_t xh = BMW_XOR_N(xl,
+                    BMW_XOR_N(BMW_XOR_N(BMW_XOR_N(Q[24], Q[25]), BMW_XOR_N(Q[26], Q[27])),
+                              BMW_XOR_N(BMW_XOR_N(Q[28], Q[29]), BMW_XOR_N(Q[30], Q[31]))));
+
+    dH[ 0] = BMW_ADD_N(BMW_XOR_N(BMW_XOR_N(vshlq_n_u64(xh,  5), vshrq_n_u64(Q[16], 5)), M[ 0]), BMW_XOR_N(BMW_XOR_N(xl, Q[24]), Q[ 0]));
+    dH[ 1] = BMW_ADD_N(BMW_XOR_N(BMW_XOR_N(vshrq_n_u64(xh,  7), vshlq_n_u64(Q[17], 8)), M[ 1]), BMW_XOR_N(BMW_XOR_N(xl, Q[25]), Q[ 1]));
+    dH[ 2] = BMW_ADD_N(BMW_XOR_N(BMW_XOR_N(vshrq_n_u64(xh,  5), vshlq_n_u64(Q[18], 5)), M[ 2]), BMW_XOR_N(BMW_XOR_N(xl, Q[26]), Q[ 2]));
+    dH[ 3] = BMW_ADD_N(BMW_XOR_N(BMW_XOR_N(vshrq_n_u64(xh,  1), vshlq_n_u64(Q[19], 5)), M[ 3]), BMW_XOR_N(BMW_XOR_N(xl, Q[27]), Q[ 3]));
+    dH[ 4] = BMW_ADD_N(BMW_XOR_N(BMW_XOR_N(vshrq_n_u64(xh,  3), Q[20]),                 M[ 4]), BMW_XOR_N(BMW_XOR_N(xl, Q[28]), Q[ 4]));
+    dH[ 5] = BMW_ADD_N(BMW_XOR_N(BMW_XOR_N(vshlq_n_u64(xh,  6), vshrq_n_u64(Q[21], 6)), M[ 5]), BMW_XOR_N(BMW_XOR_N(xl, Q[29]), Q[ 5]));
+    dH[ 6] = BMW_ADD_N(BMW_XOR_N(BMW_XOR_N(vshrq_n_u64(xh,  4), vshlq_n_u64(Q[22], 6)), M[ 6]), BMW_XOR_N(BMW_XOR_N(xl, Q[30]), Q[ 6]));
+    dH[ 7] = BMW_ADD_N(BMW_XOR_N(BMW_XOR_N(vshrq_n_u64(xh, 11), vshlq_n_u64(Q[23], 2)), M[ 7]), BMW_XOR_N(BMW_XOR_N(xl, Q[31]), Q[ 7]));
+
+    dH[ 8] = BMW_ADD_N(BMW_ADD_N(ROTL64_NEON(dH[4],  9), BMW_XOR_N(BMW_XOR_N(xh, Q[24]), M[ 8])), BMW_XOR_N(BMW_XOR_N(vshlq_n_u64(xl, 8), Q[23]), Q[ 8]));
+    dH[ 9] = BMW_ADD_N(BMW_ADD_N(ROTL64_NEON(dH[5], 10), BMW_XOR_N(BMW_XOR_N(xh, Q[25]), M[ 9])), BMW_XOR_N(BMW_XOR_N(vshrq_n_u64(xl, 6), Q[16]), Q[ 9]));
+    dH[10] = BMW_ADD_N(BMW_ADD_N(ROTL64_NEON(dH[6], 11), BMW_XOR_N(BMW_XOR_N(xh, Q[26]), M[10])), BMW_XOR_N(BMW_XOR_N(vshlq_n_u64(xl, 6), Q[17]), Q[10]));
+    dH[11] = BMW_ADD_N(BMW_ADD_N(ROTL64_NEON(dH[7], 12), BMW_XOR_N(BMW_XOR_N(xh, Q[27]), M[11])), BMW_XOR_N(BMW_XOR_N(vshlq_n_u64(xl, 4), Q[18]), Q[11]));
+    dH[12] = BMW_ADD_N(BMW_ADD_N(ROTL64_NEON(dH[0], 13), BMW_XOR_N(BMW_XOR_N(xh, Q[28]), M[12])), BMW_XOR_N(BMW_XOR_N(vshrq_n_u64(xl, 3), Q[19]), Q[12]));
+    dH[13] = BMW_ADD_N(BMW_ADD_N(ROTL64_NEON(dH[1], 14), BMW_XOR_N(BMW_XOR_N(xh, Q[29]), M[13])), BMW_XOR_N(BMW_XOR_N(vshrq_n_u64(xl, 4), Q[20]), Q[13]));
+    dH[14] = BMW_ADD_N(BMW_ADD_N(ROTL64_NEON(dH[2], 15), BMW_XOR_N(BMW_XOR_N(xh, Q[30]), M[14])), BMW_XOR_N(BMW_XOR_N(vshrq_n_u64(xl, 7), Q[21]), Q[14]));
+    dH[15] = BMW_ADD_N(BMW_ADD_N(ROTL64_NEON(dH[3], 16), BMW_XOR_N(BMW_XOR_N(xh, Q[31]), M[15])), BMW_XOR_N(BMW_XOR_N(vshrq_n_u64(xl, 2), Q[22]), Q[15]));
+}
+
+#undef BMW_ADD_N
+#undef BMW_SUB_N
+#undef BMW_XOR_N
+
+static inline void bmw_load_block_x2_neon(uint64x2_t M[16], const uint8_t *b0, const uint8_t *b1)
+{
+    for (int i = 0; i < 16; ++i) {
+        const size_t off = (size_t)i * 8;
+        M[i] = make_u64x2(load_le64_arm(b0 + off), load_le64_arm(b1 + off));
+    }
+}
+
+void xmrig_bmw512_x2_neon(
+    const uint8_t *in0, const uint8_t *in1, size_t size,
+    uint8_t *out0, uint8_t *out1)
+{
+    uint64x2_t H[16], Htmp[16], M[16];
+    for (int i = 0; i < 16; ++i) {
+        H[i] = vdupq_n_u64(BMW_IV512_ARM[i]);
+    }
+
+    size_t off = 0;
+    while (size - off >= 128) {
+        bmw_load_block_x2_neon(M, in0 + off, in1 + off);
+        bmw512_compress_x2_neon(M, H, Htmp);
+        memcpy(H, Htmp, sizeof(H));
+        off += 128;
+    }
+
+    const size_t rem = size - off;
+    uint8_t b0[128], b1[128];
+    memset(b0, 0, 128);
+    memset(b1, 0, 128);
+    if (rem > 0) {
+        memcpy(b0, in0 + off, rem);
+        memcpy(b1, in1 + off, rem);
+    }
+    b0[rem] = 0x80;
+    b1[rem] = 0x80;
+
+    if (rem + 1 > 120) {
+        bmw_load_block_x2_neon(M, b0, b1);
+        bmw512_compress_x2_neon(M, H, Htmp);
+        memcpy(H, Htmp, sizeof(H));
+        memset(b0, 0, 128);
+        memset(b1, 0, 128);
+    }
+
+    const uint64_t bitlen = (uint64_t)size * 8ULL;
+    store_le64_arm(b0 + 120, bitlen);
+    store_le64_arm(b1 + 120, bitlen);
+
+    bmw_load_block_x2_neon(M, b0, b1);
+    bmw512_compress_x2_neon(M, H, Htmp);
+
+    uint64x2_t finalH[16];
+    for (int i = 0; i < 16; ++i) {
+        finalH[i] = vdupq_n_u64(BMW_FINAL512_ARM[i]);
+    }
+    bmw512_compress_x2_neon(Htmp, finalH, H);
+
+    for (int i = 0; i < 8; ++i) {
+        store_le64_arm(out0 + i * 8, vgetq_lane_u64(H[8 + i], 0));
+        store_le64_arm(out1 + i * 8, vgetq_lane_u64(H[8 + i], 1));
+    }
+}
+
+/* --- 2-Way NEON Skein-512 (Threefish-512) --- */
+
+static const uint64_t SKEIN_IV512_ARM[8] = {
+    0x4903ADFF749C51CEULL, 0x0D95DE399746DF03ULL,
+    0x8FD1934127C79BCEULL, 0x9A255629FF352CB1ULL,
+    0x5DB62599DF6CA7B0ULL, 0xEABE394CA9D5C3F4ULL,
+    0x991112C71A75B523ULL, 0xAE18A40B660FCC33ULL
+};
+
+#define TF_MIX_N(a, b, r) do { \
+    (a) = vaddq_u64((a), (b)); \
+    (b) = veorq_u64(ROTL64_NEON((b), (r)), (a)); \
+} while (0)
+
+#define TF_MIX8_N(a0, a1, a2, a3, a4, a5, a6, a7, r0, r1, r2, r3) do { \
+    TF_MIX_N(a0, a1, r0); \
+    TF_MIX_N(a2, a3, r1); \
+    TF_MIX_N(a4, a5, r2); \
+    TF_MIX_N(a6, a7, r3); \
+} while (0)
+
+#define TF_ADDKEY_N(s, tt0, tt1) do { \
+    p0 = vaddq_u64(p0, K[(s) + 0]); \
+    p1 = vaddq_u64(p1, K[(s) + 1]); \
+    p2 = vaddq_u64(p2, K[(s) + 2]); \
+    p3 = vaddq_u64(p3, K[(s) + 3]); \
+    p4 = vaddq_u64(p4, K[(s) + 4]); \
+    p5 = vaddq_u64(p5, vaddq_u64(K[(s) + 5], (tt0))); \
+    p6 = vaddq_u64(p6, vaddq_u64(K[(s) + 6], (tt1))); \
+    p7 = vaddq_u64(p7, vaddq_u64(K[(s) + 7], vdupq_n_u64((uint64_t)(s)))); \
+} while (0)
+
+static void skein512_ubi_x2_neon(uint64x2_t H[8], const uint64x2_t M[8], uint64_t t0_val, uint64_t t1_val)
+{
+    uint64x2_t K[27];
+    uint64x2_t parity = vdupq_n_u64(0x1BD11BDAA9FC1A22ULL);
+    for (int i = 0; i < 8; ++i) {
+        K[i] = H[i];
+        parity = veorq_u64(parity, H[i]);
+    }
+    K[8] = parity;
+    for (int i = 0; i < 18; ++i) {
+        K[i + 9] = K[i];
+    }
+
+    uint64x2_t t0 = vdupq_n_u64(t0_val);
+    uint64x2_t t1 = vdupq_n_u64(t1_val);
+    uint64x2_t t2 = veorq_u64(t0, t1);
+
+    uint64x2_t p0 = M[0], p1 = M[1], p2 = M[2], p3 = M[3];
+    uint64x2_t p4 = M[4], p5 = M[5], p6 = M[6], p7 = M[7];
+
+    for (int u = 0; u < 9; ++u) {
+        const int s = u * 2;
+        TF_ADDKEY_N(s, t0, t1);
+        TF_MIX8_N(p0, p1, p2, p3, p4, p5, p6, p7, 46, 36, 19, 37);
+        TF_MIX8_N(p2, p1, p4, p7, p6, p5, p0, p3, 33, 27, 14, 42);
+        TF_MIX8_N(p4, p1, p6, p3, p0, p5, p2, p7, 17, 49, 36, 39);
+        TF_MIX8_N(p6, p1, p0, p7, p2, p5, p4, p3, 44,  9, 54, 56);
+
+        TF_ADDKEY_N(s + 1, t1, t2);
+        TF_MIX8_N(p0, p1, p2, p3, p4, p5, p6, p7, 39, 30, 34, 24);
+        TF_MIX8_N(p2, p1, p4, p7, p6, p5, p0, p3, 13, 50, 10, 17);
+        TF_MIX8_N(p4, p1, p6, p3, p0, p5, p2, p7, 25, 29, 39, 43);
+        TF_MIX8_N(p6, p1, p0, p7, p2, p5, p4, p3,  8, 35, 56, 22);
+
+        uint64x2_t tmp = t2;
+        t2 = t1;
+        t1 = t0;
+        t0 = tmp;
+    }
+
+    TF_ADDKEY_N(18, t0, t1);
+
+    H[0] = veorq_u64(M[0], p0);
+    H[1] = veorq_u64(M[1], p1);
+    H[2] = veorq_u64(M[2], p2);
+    H[3] = veorq_u64(M[3], p3);
+    H[4] = veorq_u64(M[4], p4);
+    H[5] = veorq_u64(M[5], p5);
+    H[6] = veorq_u64(M[6], p6);
+    H[7] = veorq_u64(M[7], p7);
+}
+
+#undef TF_MIX_N
+#undef TF_MIX8_N
+#undef TF_ADDKEY_N
+
+static inline void skein_load_block_x2_neon(uint64x2_t M[8], const uint8_t *b0, const uint8_t *b1)
+{
+    for (int i = 0; i < 8; ++i) {
+        const size_t off = (size_t)i * 8;
+        M[i] = make_u64x2(load_le64_arm(b0 + off), load_le64_arm(b1 + off));
+    }
+}
+
+void xmrig_skein512_x2_neon(
+    const uint8_t *in0, const uint8_t *in1, size_t size,
+    uint8_t *out0, uint8_t *out1)
+{
+    uint64x2_t H[8], M[8];
+    for (int i = 0; i < 8; ++i) {
+        H[i] = vdupq_n_u64(SKEIN_IV512_ARM[i]);
+    }
+
+    size_t off = 0;
+    uint64_t bcount = 0;
+    while (size - off > 64) {
+        const uint64_t first = (bcount == 0) ? 128ULL : 0ULL;
+        ++bcount;
+        skein_load_block_x2_neon(M, in0 + off, in1 + off);
+        skein512_ubi_x2_neon(H, M, bcount << 6, (bcount >> 58) + ((96ULL + first) << 55));
+        off += 64;
+    }
+
+    const size_t rem = size - off;
+    uint8_t b0[64], b1[64];
+    memset(b0, 0, 64);
+    memset(b1, 0, 64);
+    if (rem > 0) {
+        memcpy(b0, in0 + off, rem);
+        memcpy(b1, in1 + off, rem);
+    }
+    const uint64_t et = 352ULL + ((bcount == 0) ? 128ULL : 0ULL);
+    skein_load_block_x2_neon(M, b0, b1);
+    skein512_ubi_x2_neon(H, M, (bcount << 6) + (uint64_t)rem, (bcount >> 58) + (et << 55));
+
+    const uint64x2_t zero = vdupq_n_u64(0);
+    for (int i = 0; i < 8; ++i) {
+        M[i] = zero;
+    }
+    skein512_ubi_x2_neon(H, M, 8ULL, 510ULL << 55);
+
+    for (int i = 0; i < 8; ++i) {
+        store_le64_arm(out0 + i * 8, vgetq_lane_u64(H[i], 0));
+        store_le64_arm(out1 + i * 8, vgetq_lane_u64(H[i], 1));
+    }
+}
+
+/* --- 4-Way NEON Shabal-512 --- */
+
+static const uint32_t SHABAL_A_INIT_512_ARM[12] = {
+    0x20728DFDU, 0x46C0BD53U, 0xE782B699U, 0x55304632U,
+    0x71B4EF90U, 0x0EA9E82CU, 0xDBB930F1U, 0xFAD06B8BU,
+    0xBE0CAE40U, 0x8BD14410U, 0x76D2ADACU, 0x28ACAB7FU
+};
+
+static const uint32_t SHABAL_B_INIT_512_ARM[16] = {
+    0xC1099CB7U, 0x07B385F3U, 0xE7442C26U, 0xCC8AD640U,
+    0xEB6F56C7U, 0x1EA81AA9U, 0x73B9D314U, 0x1DE85D08U,
+    0x48910A5AU, 0x893B22DBU, 0xC5A0DF44U, 0xBBC4324EU,
+    0x72D2F240U, 0x75941D99U, 0x6D8BDE82U, 0xA1A7502BU
+};
+
+static const uint32_t SHABAL_C_INIT_512_ARM[16] = {
+    0xD9BF68D1U, 0x58BAD750U, 0x56028CB2U, 0x8134F359U,
+    0xB5D469D8U, 0x941A8CC2U, 0x418B2A6EU, 0x04052780U,
+    0x7F07D787U, 0x5194358FU, 0x3C60D665U, 0xBE97D79AU,
+    0x950C3434U, 0xAED9A06DU, 0x2537DC8DU, 0x7CDB5969U
+};
+
+static inline uint32x4_t shabal_mul3_neon(uint32x4_t x)
+{
+    return vaddq_u32(x, vshlq_n_u32(x, 1));
+}
+
+static inline uint32x4_t shabal_mul5_neon(uint32x4_t x)
+{
+    return vaddq_u32(x, vshlq_n_u32(x, 2));
+}
+
+static void shabal_apply_p_x4_neon(uint32x4_t A[12], uint32x4_t B[16], const uint32x4_t C[16], const uint32x4_t M[16])
+{
+    for (int i = 0; i < 16; ++i) {
+        B[i] = ROTL32_NEON(B[i], 17);
+    }
+
+    for (int step = 0; step < 3; ++step) {
+        for (int i = 0; i < 16; ++i) {
+            const int ai  = (step * 4 + i) % 12;
+            const int ai1 = (ai + 11) % 12;
+            const int ci  = (8 - i + 16) & 15;
+            uint32x4_t u = shabal_mul5_neon(ROTL32_NEON(A[ai1], 15));
+            uint32x4_t v = shabal_mul3_neon(veorq_u32(veorq_u32(A[ai], u), C[ci]));
+            uint32x4_t b2_not_b3 = vbicq_u32(B[(i + 9) & 15], B[(i + 6) & 15]);
+            A[ai] = veorq_u32(veorq_u32(veorq_u32(v, B[(i + 13) & 15]), b2_not_b3), M[i]);
+            B[i]  = vmvnq_u32(veorq_u32(ROTL32_NEON(B[i], 1), A[ai]));
+        }
+    }
+
+    for (int k = 0; k < 36; ++k) {
+        const int ai = (11 - (k % 12));
+        const int ci = (6 - k + 48) & 15;
+        A[ai] = vaddq_u32(A[ai], C[ci]);
+    }
+}
+
+static inline void shabal_load_block_x4_neon(
+    uint32x4_t M[16],
+    const uint8_t *b0, const uint8_t *b1, const uint8_t *b2, const uint8_t *b3)
+{
+    for (int i = 0; i < 16; ++i) {
+        const size_t off = (size_t)i * 4;
+        uint32_t tmp[4] = {
+            load_le32_arm(b0 + off),
+            load_le32_arm(b1 + off),
+            load_le32_arm(b2 + off),
+            load_le32_arm(b3 + off)
+        };
+        M[i] = vld1q_u32(tmp);
+    }
+}
+
+void xmrig_shabal512_x4_neon(
+    const uint8_t *in0, const uint8_t *in1, const uint8_t *in2, const uint8_t *in3,
+    size_t size,
+    uint8_t *out0, uint8_t *out1, uint8_t *out2, uint8_t *out3)
+{
+    uint32x4_t A[12], B[16], C[16], M[16];
+    for (int i = 0; i < 12; ++i) {
+        A[i] = vdupq_n_u32(SHABAL_A_INIT_512_ARM[i]);
+    }
+    for (int i = 0; i < 16; ++i) {
+        B[i] = vdupq_n_u32(SHABAL_B_INIT_512_ARM[i]);
+        C[i] = vdupq_n_u32(SHABAL_C_INIT_512_ARM[i]);
+    }
+
+    uint32_t wlow = 1, whigh = 0;
+    size_t off = 0;
+    while (size - off >= 64) {
+        shabal_load_block_x4_neon(M, in0 + off, in1 + off, in2 + off, in3 + off);
+        for (int i = 0; i < 16; ++i) {
+            B[i] = vaddq_u32(B[i], M[i]);
+        }
+        A[0] = veorq_u32(A[0], vdupq_n_u32(wlow));
+        A[1] = veorq_u32(A[1], vdupq_n_u32(whigh));
+        shabal_apply_p_x4_neon(A, B, C, M);
+        for (int i = 0; i < 16; ++i) {
+            C[i] = vsubq_u32(C[i], M[i]);
+            uint32x4_t tmp = B[i]; B[i] = C[i]; C[i] = tmp;
+        }
+        if (++wlow == 0) {
+            ++whigh;
+        }
+        off += 64;
+    }
+
+    const size_t rem = size - off;
+    uint8_t b0[64], b1[64], b2[64], b3[64];
+    memset(b0, 0, 64); memset(b1, 0, 64); memset(b2, 0, 64); memset(b3, 0, 64);
+    if (rem > 0) {
+        memcpy(b0, in0 + off, rem);
+        memcpy(b1, in1 + off, rem);
+        memcpy(b2, in2 + off, rem);
+        memcpy(b3, in3 + off, rem);
+    }
+    b0[rem] = 0x80; b1[rem] = 0x80; b2[rem] = 0x80; b3[rem] = 0x80;
+
+    shabal_load_block_x4_neon(M, b0, b1, b2, b3);
+    for (int i = 0; i < 16; ++i) {
+        B[i] = vaddq_u32(B[i], M[i]);
+    }
+    const uint32x4_t wlv = vdupq_n_u32(wlow);
+    const uint32x4_t whv = vdupq_n_u32(whigh);
+    A[0] = veorq_u32(A[0], wlv);
+    A[1] = veorq_u32(A[1], whv);
+    shabal_apply_p_x4_neon(A, B, C, M);
+
+    for (int r = 0; r < 3; ++r) {
+        for (int i = 0; i < 16; ++i) {
+            uint32x4_t tmp = B[i]; B[i] = C[i]; C[i] = tmp;
+        }
+        A[0] = veorq_u32(A[0], wlv);
+        A[1] = veorq_u32(A[1], whv);
+        shabal_apply_p_x4_neon(A, B, C, M);
+    }
+
+    for (int i = 0; i < 16; ++i) {
+        uint32_t lanes[4];
+        vst1q_u32(lanes, B[i]);
+        memcpy(out0 + i * 4, &lanes[0], 4);
+        memcpy(out1 + i * 4, &lanes[1], 4);
+        memcpy(out2 + i * 4, &lanes[2], 4);
+        memcpy(out3 + i * 4, &lanes[3], 4);
+    }
+}
+
+#undef ROTL64_NEON
+#undef ROTR64_NEON
+
 #else
 
 typedef int xmrig_sph_simd_arm_unused;

@@ -30,6 +30,11 @@ add_definitions(
     -D_FILE_OFFSET_BITS=64
 )
 
+if (NOT XMRIG_ARM AND NOT XMRIG_RISCV AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND VAES_SUPPORTED)
+    set(WITH_VAES ON)
+    add_definitions(-DXMRIG_VAES)
+endif()
+
 add_subdirectory(${XMRIG_ROOT}/src/3rdparty/argon2 ${CMAKE_BINARY_DIR}/argon2)
 add_subdirectory(${XMRIG_ROOT}/src/crypto/ghostrider ${CMAKE_BINARY_DIR}/ghostrider)
 
@@ -69,6 +74,7 @@ set(HASH_TEST_SOURCES
     ${XMRIG_ROOT}/src/crypto/randomx/panthera/KeccakP-1600-opt64.c
     ${XMRIG_ROOT}/src/crypto/randomx/panthera/KeccakSpongeWidth1600.c
     ${XMRIG_ROOT}/src/crypto/randomx/panthera/sha256.c
+    ${XMRIG_ROOT}/src/crypto/randomx/panthera/sha256_simd.c
     ${XMRIG_ROOT}/src/crypto/randomx/panthera/yespower-opt.c
     ${XMRIG_ROOT}/src/crypto/randomx/randomx.cpp
     ${XMRIG_ROOT}/src/crypto/randomx/reciprocal.c
@@ -119,6 +125,7 @@ endif()
     endif()
     if (CMAKE_SIZEOF_VOID_P EQUAL 8 AND (CMAKE_C_COMPILER_ID MATCHES GNU OR CMAKE_C_COMPILER_ID MATCHES Clang))
         set_source_files_properties(${XMRIG_ROOT}/src/base/crypto/keccak_arm_sha3.c PROPERTIES COMPILE_FLAGS "-O3 -march=armv8.2-a+sha3")
+        set_source_files_properties(${XMRIG_ROOT}/src/crypto/randomx/panthera/sha256_simd.c PROPERTIES COMPILE_FLAGS "-O3 -march=armv8-a+crypto")
     endif()
 elseif (XMRIG_RISCV)
     list(APPEND HASH_TEST_SOURCES
@@ -153,7 +160,6 @@ else()
             ${XMRIG_ROOT}/src/crypto/randomx/jit_compiler_x86.cpp
         )
         if (VAES_SUPPORTED)
-            add_definitions(-DXMRIG_VAES)
             list(APPEND HASH_TEST_SOURCES
                 ${XMRIG_ROOT}/src/crypto/cn/CryptoNight_x86_vaes.cpp
                 ${XMRIG_ROOT}/src/crypto/randomx/aes_hash_vaes256.cpp
@@ -167,6 +173,9 @@ else()
                 set_source_files_properties(${XMRIG_ROOT}/src/crypto/randomx/aes_hash_vaes256.cpp PROPERTIES COMPILE_FLAGS "-mavx2 -mvaes")
                 set_source_files_properties(${XMRIG_ROOT}/src/crypto/randomx/aes_hash_vaes512.cpp PROPERTIES COMPILE_FLAGS "-mavx512f -mvaes")
             endif()
+        endif()
+        if (CMAKE_C_COMPILER_ID MATCHES GNU OR CMAKE_C_COMPILER_ID MATCHES Clang)
+            set_source_files_properties(${XMRIG_ROOT}/src/crypto/randomx/panthera/sha256_simd.c PROPERTIES COMPILE_FLAGS "-O3 -msha -mssse3")
         endif()
         set_property(SOURCE ${HASH_TEST_CN_ASM_SOURCES} PROPERTY LANGUAGE C)
         set_property(SOURCE ${XMRIG_ROOT}/src/crypto/randomx/jit_compiler_x86_static.S PROPERTY LANGUAGE C)

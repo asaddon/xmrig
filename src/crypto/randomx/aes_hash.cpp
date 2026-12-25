@@ -65,6 +65,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 	Hashing throughput: >20 GiB/s per CPU core with hardware AES
 */
+#ifdef XMRIG_VAES
+void hashAes1Rx4_VAES256(const void *input, size_t inputSize, void *hash);
+void fillAes1Rx4_VAES256(void *state, size_t outputSize, void *buffer);
+#endif
+
 template<int softAes>
 void hashAes1Rx4(const void *input, size_t inputSize, void *hash)
 {
@@ -76,6 +81,13 @@ void hashAes1Rx4(const void *input, size_t inputSize, void *hash)
 
 	if (xmrig::Cpu::info()->hasRISCV_Vector()) {
 		hashAes1Rx4_RVV(input, inputSize, hash);
+		return;
+	}
+#endif
+
+#ifdef XMRIG_VAES
+	if (softAes == 0 && xmrig::Cpu::info()->hasVAES()) {
+		hashAes1Rx4_VAES256(input, inputSize, hash);
 		return;
 	}
 #endif
@@ -157,6 +169,13 @@ void fillAes1Rx4(void *state, size_t outputSize, void *buffer)
 
 	if (xmrig::Cpu::info()->hasRISCV_Vector()) {
 		fillAes1Rx4_RVV(state, outputSize, buffer);
+		return;
+	}
+#endif
+
+#ifdef XMRIG_VAES
+	if (softAes == 0 && xmrig::Cpu::info()->hasVAES()) {
+		fillAes1Rx4_VAES256(state, outputSize, buffer);
 		return;
 	}
 #endif

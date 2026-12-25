@@ -33,6 +33,7 @@
 #include "sysendian.h"
 
 #include "sha256.h"
+#include "sha256_simd.h"
 
 #ifdef __ICC
 /* Miscompile with icc 14.0.0 (at least), so don't use restrict there */
@@ -143,6 +144,11 @@ SHA256_Transform(uint32_t state[static_restrict 8],
     const uint8_t block[static_restrict 64],
     uint32_t W[static_restrict 64], uint32_t S[static_restrict 8])
 {
+	if (xmrig_sha256_hw_available()) {
+		xmrig_sha256_transform_hw(state, block);
+		return;
+	}
+
 	int i;
 
 	/* 1. Prepare the first part of the message schedule W. */

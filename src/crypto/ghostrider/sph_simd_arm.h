@@ -28,6 +28,20 @@ void xmrig_simd512_neon(const uint8_t *data, size_t size, uint8_t *output);
 void xmrig_hamsi512_neon(const uint8_t *data, size_t size, uint8_t *output);
 void xmrig_jh512_neon(const uint8_t *data, size_t size, uint8_t *output);
 
+void xmrig_blake512_x2_neon(
+    const uint8_t *in0, const uint8_t *in1, size_t size,
+    uint8_t *out0, uint8_t *out1);
+void xmrig_bmw512_x2_neon(
+    const uint8_t *in0, const uint8_t *in1, size_t size,
+    uint8_t *out0, uint8_t *out1);
+void xmrig_skein512_x2_neon(
+    const uint8_t *in0, const uint8_t *in1, size_t size,
+    uint8_t *out0, uint8_t *out1);
+void xmrig_shabal512_x4_neon(
+    const uint8_t *in0, const uint8_t *in1, const uint8_t *in2, const uint8_t *in3,
+    size_t size,
+    uint8_t *out0, uint8_t *out1, uint8_t *out2, uint8_t *out3);
+
 #ifdef XMRIG_GHOSTRIDER_AES_ARM64
 void xmrig_echo512_arm(const uint8_t *data, size_t size, uint8_t *output);
 void xmrig_shavite512_arm(const uint8_t *data, size_t size, uint8_t *output);

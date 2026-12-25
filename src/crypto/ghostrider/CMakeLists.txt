@@ -21,6 +21,8 @@ set(HEADERS
     sph_whirlpool.h
     sph_simd_x86.h
     sph_simd_avx2.h
+    sph_simd_vaes.h
+    sph_simd_avx512.h
     sph_simd_arm.h
     sph_hamsi_t4.h
     ghostrider.h
@@ -45,6 +47,8 @@ set(SOURCES
     sph_whirlpool.c
     sph_simd_x86.c
     sph_simd_avx2.c
+    sph_simd_vaes.c
+    sph_simd_avx512.c
     sph_simd_arm.c
     ghostrider.cpp
 )
@@ -68,9 +72,11 @@ if (CMAKE_C_COMPILER_ID MATCHES MSVC)
     set_source_files_properties(sph_whirlpool.c PROPERTIES COMPILE_FLAGS_RELEASE "/O1 /Oi /Os")
     set_source_files_properties(sph_simd_x86.c PROPERTIES COMPILE_FLAGS_RELEASE "/O2")
     if (NOT XMRIG_ARM AND NOT XMRIG_RISCV)
-        set_source_files_properties(sph_simd_avx2.c PROPERTIES COMPILE_FLAGS_RELEASE "/O2 /arch:AVX2")
-    else()
-        set_source_files_properties(sph_simd_avx2.c PROPERTIES COMPILE_FLAGS_RELEASE "/O2")
+        set_source_files_properties(sph_simd_avx2.c PROPERTIES COMPILE_FLAGS "/arch:AVX2")
+        if (WITH_VAES AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+            set_source_files_properties(sph_simd_vaes.c PROPERTIES COMPILE_FLAGS "/arch:AVX2")
+            set_source_files_properties(sph_simd_avx512.c PROPERTIES COMPILE_FLAGS "/arch:AVX512")
+        endif()
     endif()
     set_source_files_properties(sph_simd_arm.c PROPERTIES COMPILE_FLAGS_RELEASE "/O2")
 elseif (CMAKE_C_COMPILER_ID MATCHES GNU OR CMAKE_C_COMPILER_ID MATCHES Clang)
@@ -93,10 +99,19 @@ elseif (CMAKE_C_COMPILER_ID MATCHES GNU OR CMAKE_C_COMPILER_ID MATCHES Clang)
     if (NOT XMRIG_ARM AND NOT XMRIG_RISCV)
         set_source_files_properties(sph_simd_x86.c PROPERTIES COMPILE_FLAGS "-O3 -maes -mssse3")
         set_source_files_properties(sph_simd_avx2.c PROPERTIES COMPILE_FLAGS "-O3 -mavx2")
+        if (WITH_VAES AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+            set_source_files_properties(sph_simd_vaes.c PROPERTIES COMPILE_FLAGS "-O3 -mavx2 -mvaes")
+            set_source_files_properties(sph_simd_avx512.c PROPERTIES COMPILE_FLAGS "-O3 -mavx512f -mavx512bw -mavx512dq -mavx512vl -mvaes")
+        else()
+            set_source_files_properties(sph_simd_vaes.c PROPERTIES COMPILE_FLAGS "-O3")
+            set_source_files_properties(sph_simd_avx512.c PROPERTIES COMPILE_FLAGS "-O3")
+        endif()
         set_source_files_properties(sph_simd_arm.c PROPERTIES COMPILE_FLAGS "-O3")
     else()
         set_source_files_properties(sph_simd_x86.c PROPERTIES COMPILE_FLAGS "-O3")
         set_source_files_properties(sph_simd_avx2.c PROPERTIES COMPILE_FLAGS "-O3")
+        set_source_files_properties(sph_simd_vaes.c PROPERTIES COMPILE_FLAGS "-O3")
+        set_source_files_properties(sph_simd_avx512.c PROPERTIES COMPILE_FLAGS "-O3")
         set_source_files_properties(sph_simd_arm.c PROPERTIES COMPILE_FLAGS "-O3")
     endif()
 endif()

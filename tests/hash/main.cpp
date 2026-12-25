@@ -37,8 +37,11 @@
 #include "crypto/ghostrider/sph_skein.h"
 #include "crypto/ghostrider/sph_simd_x86.h"
 #include "crypto/ghostrider/sph_simd_avx2.h"
+#include "crypto/ghostrider/sph_simd_vaes.h"
+#include "crypto/ghostrider/sph_simd_avx512.h"
 #include "crypto/ghostrider/sph_simd_arm.h"
 #include "crypto/randomx/blake2/blake2.h"
+#include "crypto/randomx/panthera/sha256_simd.h"
 #include "crypto/randomx/intrin_portable.h"
 #include "crypto/randomx/randomx.h"
 #include "crypto/rx/RxAlgo.h"
@@ -440,6 +443,163 @@ static void verifyGhostRider(TestState &state)
                 sph_hamsi512_close(&hc, ref512[lane]);
                 state.expect("sph/hamsi512-x2-avx2", opt512[lane], ref512[lane], 64);
             }
+
+            xmrig_simd512_x2_avx2(in[0], in[1], len, opt512[0], opt512[1]);
+            for (int lane = 0; lane < 2; ++lane) {
+                sph_simd512_context sc;
+                sph_simd512_init(&sc);
+                sph_simd512(&sc, in[lane], len);
+                sph_simd512_close(&sc, ref512[lane]);
+                state.expect("sph/simd512-x2-avx2", opt512[lane], ref512[lane], 64);
+            }
+        }
+    }
+#endif
+#ifdef XMRIG_GHOSTRIDER_VAES
+    if (Cpu::info()->hasVAES()) {
+        static const size_t lengths[] = { 0, 1, 31, 32, 64, 80, 109, 110, 119, 120, 127, 128, 129, 256 };
+        uint8_t in[2][256];
+        for (int lane = 0; lane < 2; ++lane) {
+            for (size_t i = 0; i < sizeof(in[lane]); ++i) {
+                in[lane][i] = static_cast<uint8_t>(i * 41 + lane * 97 + 19);
+            }
+        }
+        uint8_t opt512[2][64], ref512[2][64];
+        for (size_t len : lengths) {
+            xmrig_echo512_x2_vaes(in[0], in[1], len, opt512[0], opt512[1]);
+            for (int lane = 0; lane < 2; ++lane) {
+                sph_echo512_context ec;
+                sph_echo512_init(&ec);
+                sph_echo512(&ec, in[lane], len);
+                sph_echo512_close(&ec, ref512[lane]);
+                state.expect("sph/echo512-x2-vaes", opt512[lane], ref512[lane], 64);
+            }
+
+            xmrig_shavite512_x2_vaes(in[0], in[1], len, opt512[0], opt512[1]);
+            for (int lane = 0; lane < 2; ++lane) {
+                sph_shavite512_context sc;
+                sph_shavite512_init(&sc);
+                sph_shavite512(&sc, in[lane], len);
+                sph_shavite512_close(&sc, ref512[lane]);
+                state.expect("sph/shavite512-x2-vaes", opt512[lane], ref512[lane], 64);
+            }
+
+            xmrig_groestl512_x2_vaes(in[0], in[1], len, opt512[0], opt512[1]);
+            for (int lane = 0; lane < 2; ++lane) {
+                sph_groestl512_context gc;
+                sph_groestl512_init(&gc);
+                sph_groestl512(&gc, in[lane], len);
+                sph_groestl512_close(&gc, ref512[lane]);
+                state.expect("sph/groestl512-x2-vaes", opt512[lane], ref512[lane], 64);
+            }
+
+            xmrig_fugue512_x2_vaes(in[0], in[1], len, opt512[0], opt512[1]);
+            for (int lane = 0; lane < 2; ++lane) {
+                sph_fugue512_context fc;
+                sph_fugue512_init(&fc);
+                sph_fugue512(&fc, in[lane], len);
+                sph_fugue512_close(&fc, ref512[lane]);
+                state.expect("sph/fugue512-x2-vaes", opt512[lane], ref512[lane], 64);
+            }
+        }
+    }
+#endif
+#ifdef XMRIG_GHOSTRIDER_AVX512
+    if (Cpu::info()->has(ICpuInfo::FLAG_AVX512F) && Cpu::info()->hasVAES()) {
+        static const size_t lengths[] = { 0, 1, 31, 32, 64, 80, 109, 110, 119, 120, 127, 128, 129, 256 };
+        uint8_t in[8][256];
+        const uint8_t *inPtrs[8];
+        uint8_t opt512[8][64], ref512[8][64], opt256[8][32], ref256[8][32];
+        uint8_t *outPtrs512[8], *outPtrs256[8];
+        for (int lane = 0; lane < 8; ++lane) {
+            for (size_t i = 0; i < sizeof(in[lane]); ++i) {
+                in[lane][i] = static_cast<uint8_t>(i * 43 + lane * 67 + 23);
+            }
+            inPtrs[lane] = in[lane];
+            outPtrs512[lane] = opt512[lane];
+            outPtrs256[lane] = opt256[lane];
+        }
+        for (size_t len : lengths) {
+            xmrig_keccak512_x8_avx512(inPtrs, len, outPtrs512);
+            for (int lane = 0; lane < 8; ++lane) {
+                sph_keccak_context kc; sph_keccak512_init(&kc); sph_keccak512(&kc, in[lane], len); sph_keccak512_close(&kc, ref512[lane]);
+                state.expect("sph/keccak512-x8-avx512", opt512[lane], ref512[lane], 64);
+            }
+            xmrig_flex_keccak512_x8_avx512(inPtrs, len, outPtrs512);
+            for (int lane = 0; lane < 8; ++lane) {
+                sph_keccak_context kc; flex_keccak512_init(&kc); flex_keccak512(&kc, in[lane], len); flex_keccak512_close(&kc, ref512[lane]);
+                state.expect("flex/keccak512-x8-avx512", opt512[lane], ref512[lane], 64);
+            }
+            xmrig_flex_keccak256_x8_avx512(inPtrs, len, outPtrs256);
+            for (int lane = 0; lane < 8; ++lane) {
+                sph_keccak_context kc; flex_keccak256_init(&kc); flex_keccak256(&kc, in[lane], len); flex_keccak256_close(&kc, ref256[lane]);
+                state.expect("flex/keccak256-x8-avx512", opt256[lane], ref256[lane], 32);
+            }
+            xmrig_blake512_x8_avx512(inPtrs, len, outPtrs512);
+            for (int lane = 0; lane < 8; ++lane) {
+                sph_blake512_context bc; sph_blake512_init(&bc); sph_blake512(&bc, in[lane], len); sph_blake512_close(&bc, ref512[lane]);
+                state.expect("sph/blake512-x8-avx512", opt512[lane], ref512[lane], 64);
+            }
+            xmrig_bmw512_x8_avx512(inPtrs, len, outPtrs512);
+            for (int lane = 0; lane < 8; ++lane) {
+                sph_bmw512_context bmc; sph_bmw512_init(&bmc); sph_bmw512(&bmc, in[lane], len); sph_bmw512_close(&bmc, ref512[lane]);
+                state.expect("sph/bmw512-x8-avx512", opt512[lane], ref512[lane], 64);
+            }
+            xmrig_skein512_x8_avx512(inPtrs, len, outPtrs512);
+            for (int lane = 0; lane < 8; ++lane) {
+                sph_skein512_context skc; sph_skein512_init(&skc); sph_skein512(&skc, in[lane], len); sph_skein512_close(&skc, ref512[lane]);
+                state.expect("sph/skein512-x8-avx512", opt512[lane], ref512[lane], 64);
+            }
+            xmrig_shabal512_x8_avx512(inPtrs, len, outPtrs512);
+            for (int lane = 0; lane < 8; ++lane) {
+                sph_shabal512_context shc; sph_shabal512_init(&shc); sph_shabal512(&shc, in[lane], len); sph_shabal512_close(&shc, ref512[lane]);
+                state.expect("sph/shabal512-x8-avx512", opt512[lane], ref512[lane], 64);
+            }
+            xmrig_echo512_x4_vaes512(in[0], in[1], in[2], in[3], len, opt512[0], opt512[1], opt512[2], opt512[3]);
+            for (int lane = 0; lane < 4; ++lane) {
+                sph_echo512_context ec; sph_echo512_init(&ec); sph_echo512(&ec, in[lane], len); sph_echo512_close(&ec, ref512[lane]);
+                state.expect("sph/echo512-x4-vaes512", opt512[lane], ref512[lane], 64);
+            }
+            xmrig_shavite512_x4_vaes512(in[0], in[1], in[2], in[3], len, opt512[0], opt512[1], opt512[2], opt512[3]);
+            for (int lane = 0; lane < 4; ++lane) {
+                sph_shavite512_context sc; sph_shavite512_init(&sc); sph_shavite512(&sc, in[lane], len); sph_shavite512_close(&sc, ref512[lane]);
+                state.expect("sph/shavite512-x4-vaes512", opt512[lane], ref512[lane], 64);
+            }
+            xmrig_groestl512_x4_vaes512(in[0], in[1], in[2], in[3], len, opt512[0], opt512[1], opt512[2], opt512[3]);
+            for (int lane = 0; lane < 4; ++lane) {
+                sph_groestl512_context gc; sph_groestl512_init(&gc); sph_groestl512(&gc, in[lane], len); sph_groestl512_close(&gc, ref512[lane]);
+                state.expect("sph/groestl512-x4-vaes512", opt512[lane], ref512[lane], 64);
+            }
+            xmrig_fugue512_x4_vaes512(in[0], in[1], in[2], in[3], len, opt512[0], opt512[1], opt512[2], opt512[3]);
+            for (int lane = 0; lane < 4; ++lane) {
+                sph_fugue512_context fc; sph_fugue512_init(&fc); sph_fugue512(&fc, in[lane], len); sph_fugue512_close(&fc, ref512[lane]);
+                state.expect("sph/fugue512-x4-vaes512", opt512[lane], ref512[lane], 64);
+            }
+            xmrig_jh512_x4_avx512(in[0], in[1], in[2], in[3], len, opt512[0], opt512[1], opt512[2], opt512[3]);
+            for (int lane = 0; lane < 4; ++lane) {
+                sph_jh512_context jc; sph_jh512_init(&jc); sph_jh512(&jc, in[lane], len); sph_jh512_close(&jc, ref512[lane]);
+                state.expect("sph/jh512-x4-avx512", opt512[lane], ref512[lane], 64);
+            }
+            xmrig_cubehash512_x4_avx512(in[0], in[1], in[2], in[3], len, opt512[0], opt512[1], opt512[2], opt512[3]);
+            for (int lane = 0; lane < 4; ++lane) {
+                sph_cubehash512_context cc; sph_cubehash512_init(&cc); sph_cubehash512(&cc, in[lane], len); sph_cubehash512_close(&cc, ref512[lane]);
+                state.expect("sph/cubehash512-x4-avx512", opt512[lane], ref512[lane], 64);
+            }
+            xmrig_luffa512_x4_avx512(in[0], in[1], in[2], in[3], len, opt512[0], opt512[1], opt512[2], opt512[3]);
+            for (int lane = 0; lane < 4; ++lane) {
+                sph_luffa512_context lc; sph_luffa512_init(&lc); sph_luffa512(&lc, in[lane], len); sph_luffa512_close(&lc, ref512[lane]);
+                state.expect("sph/luffa512-x4-avx512", opt512[lane], ref512[lane], 64);
+            }
+            xmrig_hamsi512_x4_avx512(in[0], in[1], in[2], in[3], len, opt512[0], opt512[1], opt512[2], opt512[3]);
+            for (int lane = 0; lane < 4; ++lane) {
+                sph_hamsi512_context hc; sph_hamsi512_init(&hc); sph_hamsi512(&hc, in[lane], len); sph_hamsi512_close(&hc, ref512[lane]);
+                state.expect("sph/hamsi512-x4-avx512", opt512[lane], ref512[lane], 64);
+            }
+            xmrig_simd512_x4_avx512(in[0], in[1], in[2], in[3], len, opt512[0], opt512[1], opt512[2], opt512[3]);
+            for (int lane = 0; lane < 4; ++lane) {
+                sph_simd512_context sc; sph_simd512_init(&sc); sph_simd512(&sc, in[lane], len); sph_simd512_close(&sc, ref512[lane]);
+                state.expect("sph/simd512-x4-avx512", opt512[lane], ref512[lane], 64);
+            }
         }
     }
 #endif
@@ -488,6 +648,52 @@ static void verifyGhostRider(TestState &state)
             sph_jh512_close(&jhCtx, ref);
             xmrig_jh512_neon(input, len, opt);
             state.expect("sph/jh512-neon", opt, ref, sizeof(ref));
+
+            {
+                uint8_t mIn[4][256];
+                for (int lane = 0; lane < 4; ++lane) {
+                    for (size_t i = 0; i < sizeof(mIn[lane]); ++i) {
+                        mIn[lane][i] = static_cast<uint8_t>(i * 37 + lane * 53 + 13);
+                    }
+                }
+                uint8_t mOpt[4][64], mRef[4][64];
+
+                xmrig_blake512_x2_neon(mIn[0], mIn[1], len, mOpt[0], mOpt[1]);
+                for (int lane = 0; lane < 2; ++lane) {
+                    sph_blake512_context bc;
+                    sph_blake512_init(&bc);
+                    sph_blake512(&bc, mIn[lane], len);
+                    sph_blake512_close(&bc, mRef[lane]);
+                    state.expect("sph/blake512-x2-neon", mOpt[lane], mRef[lane], 64);
+                }
+
+                xmrig_bmw512_x2_neon(mIn[0], mIn[1], len, mOpt[0], mOpt[1]);
+                for (int lane = 0; lane < 2; ++lane) {
+                    sph_bmw512_context bmc;
+                    sph_bmw512_init(&bmc);
+                    sph_bmw512(&bmc, mIn[lane], len);
+                    sph_bmw512_close(&bmc, mRef[lane]);
+                    state.expect("sph/bmw512-x2-neon", mOpt[lane], mRef[lane], 64);
+                }
+
+                xmrig_skein512_x2_neon(mIn[0], mIn[1], len, mOpt[0], mOpt[1]);
+                for (int lane = 0; lane < 2; ++lane) {
+                    sph_skein512_context skc;
+                    sph_skein512_init(&skc);
+                    sph_skein512(&skc, mIn[lane], len);
+                    sph_skein512_close(&skc, mRef[lane]);
+                    state.expect("sph/skein512-x2-neon", mOpt[lane], mRef[lane], 64);
+                }
+
+                xmrig_shabal512_x4_neon(mIn[0], mIn[1], mIn[2], mIn[3], len, mOpt[0], mOpt[1], mOpt[2], mOpt[3]);
+                for (int lane = 0; lane < 4; ++lane) {
+                    sph_shabal512_context shc;
+                    sph_shabal512_init(&shc);
+                    sph_shabal512(&shc, mIn[lane], len);
+                    sph_shabal512_close(&shc, mRef[lane]);
+                    state.expect("sph/shabal512-x4-neon", mOpt[lane], mRef[lane], 64);
+                }
+            }
 
 #ifdef XMRIG_CN_FINAL_SIMD_ARM64
             {
@@ -612,6 +818,23 @@ static void verifyGhostRider(TestState &state)
 #endif
     }
 #endif
+    if (xmrig_sha256_hw_available()) {
+        uint32_t st[8] = {
+            0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
+            0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U
+        };
+        uint8_t blk[64] = { 'a', 'b', 'c', 0x80 };
+        blk[63] = 24;
+        xmrig_sha256_transform_hw(st, blk);
+        const uint32_t expected[8] = {
+            0xba7816bfU, 0x8f01cfeaU, 0x414140deU, 0x5dae2223U,
+            0xb00361a3U, 0x96177a9cU, 0xb410ff61U, 0xf20015adU
+        };
+        state.expect("panthera/sha256-hw",
+            reinterpret_cast<const uint8_t *>(st),
+            reinterpret_cast<const uint8_t *>(expected),
+            sizeof(expected));
+    }
 }
 
 

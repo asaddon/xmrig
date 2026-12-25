@@ -334,7 +334,8 @@ jobs:
             chmod +x /usr/local/bin/wget
           fi
 
-          curl -fsSL https://cmake.org/files/v3.16/cmake-3.16.9.tar.gz | tar -xzC /tmp
+          (curl -fsSL --retry 3 --retry-delay 5 https://github.com/Kitware/CMake/releases/download/v3.16.9/cmake-3.16.9.tar.gz \
+            || curl -fsSL --retry 3 --retry-delay 5 https://cmake.org/files/v3.16/cmake-3.16.9.tar.gz) | tar -xzC /tmp
           (cd /tmp/cmake-3.16.9 && ./bootstrap --parallel="${JOBS}" -- -DCMAKE_USE_OPENSSL=OFF && make -j"${JOBS}" && make install)
 
           mkdir -p /tmp/xmrig

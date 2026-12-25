@@ -26,6 +26,8 @@ extern "C" {
 #include "../ghostrider/sph_sha2.h"
 #include "../ghostrider/sph_simd_x86.h"
 #include "../ghostrider/sph_simd_avx2.h"
+#include "../ghostrider/sph_simd_vaes.h"
+#include "../ghostrider/sph_simd_avx512.h"
 #include "../ghostrider/sph_simd_arm.h"
 #include "base/crypto/keccak_arm_sha3.h"
 #include "./flex_keccak.h"
@@ -125,6 +127,8 @@ struct FlexCnTable {
 	cn_hash_fun fn4[CN_HASH_FUNC_COUNT];
 	bool hwSimd;
 	bool hwAvx2;
+	bool hwVaes;
+	bool hwAvx512;
 	bool hwArmSha3;
 
 	FlexCnTable() {
@@ -140,6 +144,21 @@ struct FlexCnTable {
 		hwAvx2 = Cpu::info()->hasAVX2();
 #else
 		hwAvx2 = false;
+#endif
+#ifdef XMRIG_GHOSTRIDER_VAES
+		hwVaes = Cpu::info()->hasVAES();
+#else
+		hwVaes = false;
+#endif
+#ifdef XMRIG_GHOSTRIDER_AVX512
+		{
+			const auto arch = Cpu::info()->arch();
+			hwAvx512 = (arch == ICpuInfo::ARCH_ZEN4 || arch == ICpuInfo::ARCH_ZEN5)
+				&& Cpu::info()->has(ICpuInfo::FLAG_AVX512F)
+				&& Cpu::info()->hasVAES();
+		}
+#else
+		hwAvx512 = false;
 #endif
 #ifdef XMRIG_KECCAK_ARM64
 		hwArmSha3 = xmrig_has_arm_sha3() != 0;
@@ -440,6 +459,25 @@ void flex_hash_octa(const uint8_t* input, size_t size, uint8_t* output, cryptoni
 	uint8_t selectedCN[N][6] = {};
 	FlexHashCtx hctx;
 
+#ifdef XMRIG_GHOSTRIDER_AVX512
+	if (cnTable.hwAvx512) {
+		const uint8_t* ins[8] = {
+			input + 0 * size, input + 1 * size, input + 2 * size, input + 3 * size,
+			input + 4 * size, input + 5 * size, input + 6 * size, input + 7 * size
+		};
+		uint8_t* outs[8] = {
+			reinterpret_cast<uint8_t*>(hashes[0]), reinterpret_cast<uint8_t*>(hashes[1]),
+			reinterpret_cast<uint8_t*>(hashes[2]), reinterpret_cast<uint8_t*>(hashes[3]),
+			reinterpret_cast<uint8_t*>(hashes[4]), reinterpret_cast<uint8_t*>(hashes[5]),
+			reinterpret_cast<uint8_t*>(hashes[6]), reinterpret_cast<uint8_t*>(hashes[7])
+		};
+		xmrig_flex_keccak512_x8_avx512(ins, size, outs);
+		for (unsigned int k = 0; k < N; ++k) {
+			getAlgoString(hashes[k], 64, selectedAlgo[k], 14);
+			getAlgoString(hashes[k], 64, selectedCN[k], 6);
+		}
+	} else
+#endif
 #ifdef XMRIG_GHOSTRIDER_AVX2
 	if (cnTable.hwAvx2) {
 		xmrig_flex_keccak512_x4_avx2(
@@ -489,8 +527,13 @@ void flex_hash_octa(const uint8_t* input, size_t size, uint8_t* output, cryptoni
 				lane_in[k] = isFirst ? (input + k * size) : reinterpret_cast<const uint8_t*>(hashes[k]);
 			}
 
-#if defined(XMRIG_GHOSTRIDER_AVX2) || defined(XMRIG_KECCAK_ARM64)
-			if (cnTable.hwAvx2 || cnTable.hwArmSha3) {
+#if defined(XMRIG_GHOSTRIDER_AVX2) || defined(XMRIG_GHOSTRIDER_SIMD_ARM64) || defined(XMRIG_KECCAK_ARM64)
+#ifdef XMRIG_GHOSTRIDER_SIMD_ARM64
+			const bool useBatch = true;
+#else
+			const bool useBatch = cnTable.hwAvx2 || cnTable.hwArmSha3;
+#endif
+			if (useBatch) {
 				uint8_t abuckets[HASH_FUNC_COUNT][N];
 				unsigned int acounts[HASH_FUNC_COUNT] = {};
 				for (unsigned int k = 0; k < N; ++k) {
@@ -504,8 +547,140 @@ void flex_hash_octa(const uint8_t* input, size_t size, uint8_t* output, cryptoni
 						continue;
 					}
 					unsigned int pos = 0;
+#ifdef XMRIG_GHOSTRIDER_AVX512
+					if (cnTable.hwAvx512 && cnt >= 4) {
+						switch (a) {
+						case GROESTL:
+							while (cnt - pos >= 4) {
+								const unsigned int i0 = abuckets[a][pos + 0], i1 = abuckets[a][pos + 1];
+								const unsigned int i2 = abuckets[a][pos + 2], i3 = abuckets[a][pos + 3];
+								xmrig_groestl512_x4_vaes512(lane_in[i0], lane_in[i1], lane_in[i2], lane_in[i3], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]),
+									reinterpret_cast<uint8_t*>(hashes[i2]), reinterpret_cast<uint8_t*>(hashes[i3]));
+								pos += 4;
+							}
+							break;
+						case SHAVITE:
+							while (cnt - pos >= 4) {
+								const unsigned int i0 = abuckets[a][pos + 0], i1 = abuckets[a][pos + 1];
+								const unsigned int i2 = abuckets[a][pos + 2], i3 = abuckets[a][pos + 3];
+								xmrig_shavite512_x4_vaes512(lane_in[i0], lane_in[i1], lane_in[i2], lane_in[i3], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]),
+									reinterpret_cast<uint8_t*>(hashes[i2]), reinterpret_cast<uint8_t*>(hashes[i3]));
+								pos += 4;
+							}
+							break;
+						case ECHO:
+							while (cnt - pos >= 4) {
+								const unsigned int i0 = abuckets[a][pos + 0], i1 = abuckets[a][pos + 1];
+								const unsigned int i2 = abuckets[a][pos + 2], i3 = abuckets[a][pos + 3];
+								xmrig_echo512_x4_vaes512(lane_in[i0], lane_in[i1], lane_in[i2], lane_in[i3], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]),
+									reinterpret_cast<uint8_t*>(hashes[i2]), reinterpret_cast<uint8_t*>(hashes[i3]));
+								pos += 4;
+							}
+							break;
+						case FUGUE:
+							while (cnt - pos >= 4) {
+								const unsigned int i0 = abuckets[a][pos + 0], i1 = abuckets[a][pos + 1];
+								const unsigned int i2 = abuckets[a][pos + 2], i3 = abuckets[a][pos + 3];
+								xmrig_fugue512_x4_vaes512(lane_in[i0], lane_in[i1], lane_in[i2], lane_in[i3], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]),
+									reinterpret_cast<uint8_t*>(hashes[i2]), reinterpret_cast<uint8_t*>(hashes[i3]));
+								pos += 4;
+							}
+							break;
+						case LUFFA:
+							while (cnt - pos >= 4) {
+								const unsigned int i0 = abuckets[a][pos + 0], i1 = abuckets[a][pos + 1];
+								const unsigned int i2 = abuckets[a][pos + 2], i3 = abuckets[a][pos + 3];
+								xmrig_luffa512_x4_avx512(lane_in[i0], lane_in[i1], lane_in[i2], lane_in[i3], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]),
+									reinterpret_cast<uint8_t*>(hashes[i2]), reinterpret_cast<uint8_t*>(hashes[i3]));
+								pos += 4;
+							}
+							break;
+						case CUBEHASH:
+							while (cnt - pos >= 4) {
+								const unsigned int i0 = abuckets[a][pos + 0], i1 = abuckets[a][pos + 1];
+								const unsigned int i2 = abuckets[a][pos + 2], i3 = abuckets[a][pos + 3];
+								xmrig_cubehash512_x4_avx512(lane_in[i0], lane_in[i1], lane_in[i2], lane_in[i3], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]),
+									reinterpret_cast<uint8_t*>(hashes[i2]), reinterpret_cast<uint8_t*>(hashes[i3]));
+								pos += 4;
+							}
+							break;
+						case SIMD:
+							while (cnt - pos >= 4) {
+								const unsigned int i0 = abuckets[a][pos + 0], i1 = abuckets[a][pos + 1];
+								const unsigned int i2 = abuckets[a][pos + 2], i3 = abuckets[a][pos + 3];
+								xmrig_simd512_x4_avx512(lane_in[i0], lane_in[i1], lane_in[i2], lane_in[i3], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]),
+									reinterpret_cast<uint8_t*>(hashes[i2]), reinterpret_cast<uint8_t*>(hashes[i3]));
+								pos += 4;
+							}
+							break;
+						case HAMSI:
+							while (cnt - pos >= 4) {
+								const unsigned int i0 = abuckets[a][pos + 0], i1 = abuckets[a][pos + 1];
+								const unsigned int i2 = abuckets[a][pos + 2], i3 = abuckets[a][pos + 3];
+								xmrig_hamsi512_x4_avx512(lane_in[i0], lane_in[i1], lane_in[i2], lane_in[i3], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]),
+									reinterpret_cast<uint8_t*>(hashes[i2]), reinterpret_cast<uint8_t*>(hashes[i3]));
+								pos += 4;
+							}
+							break;
+						default:
+							break;
+						}
+					}
+#endif
+#ifdef XMRIG_GHOSTRIDER_VAES
+					if (cnTable.hwVaes && cnt - pos >= 2) {
+						switch (a) {
+						case GROESTL:
+							while (cnt - pos >= 2) {
+								const unsigned int i0 = abuckets[a][pos + 0];
+								const unsigned int i1 = abuckets[a][pos + 1];
+								xmrig_groestl512_x2_vaes(lane_in[i0], lane_in[i1], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]));
+								pos += 2;
+							}
+							break;
+						case SHAVITE:
+							while (cnt - pos >= 2) {
+								const unsigned int i0 = abuckets[a][pos + 0];
+								const unsigned int i1 = abuckets[a][pos + 1];
+								xmrig_shavite512_x2_vaes(lane_in[i0], lane_in[i1], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]));
+								pos += 2;
+							}
+							break;
+						case ECHO:
+							while (cnt - pos >= 2) {
+								const unsigned int i0 = abuckets[a][pos + 0];
+								const unsigned int i1 = abuckets[a][pos + 1];
+								xmrig_echo512_x2_vaes(lane_in[i0], lane_in[i1], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]));
+								pos += 2;
+							}
+							break;
+						case FUGUE:
+							while (cnt - pos >= 2) {
+								const unsigned int i0 = abuckets[a][pos + 0];
+								const unsigned int i1 = abuckets[a][pos + 1];
+								xmrig_fugue512_x2_vaes(lane_in[i0], lane_in[i1], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]));
+								pos += 2;
+							}
+							break;
+						default:
+							break;
+						}
+					}
+#endif
 #ifdef XMRIG_GHOSTRIDER_AVX2
-					if (cnTable.hwAvx2 && cnt >= 2) {
+					if (cnTable.hwAvx2 && cnt - pos >= 2) {
 						uint8_t dummy[64];
 						switch (a) {
 						case BLAKE:
@@ -569,6 +744,15 @@ void flex_hash_octa(const uint8_t* input, size_t size, uint8_t* output, cryptoni
 								pos += 2;
 							}
 							break;
+						case SIMD:
+							while (cnt - pos >= 2) {
+								const unsigned int i0 = abuckets[a][pos + 0];
+								const unsigned int i1 = abuckets[a][pos + 1];
+								xmrig_simd512_x2_avx2(lane_in[i0], lane_in[i1], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]));
+								pos += 2;
+							}
+							break;
 						case HAMSI:
 							while (cnt - pos >= 2) {
 								const unsigned int i0 = abuckets[a][pos + 0];
@@ -582,7 +766,8 @@ void flex_hash_octa(const uint8_t* input, size_t size, uint8_t* output, cryptoni
 							break;
 						}
 					}
-#elif defined(XMRIG_KECCAK_ARM64)
+#elif defined(XMRIG_GHOSTRIDER_SIMD_ARM64)
+#ifdef XMRIG_KECCAK_ARM64
 					if (cnTable.hwArmSha3 && a == KECCAK) {
 						while (cnt - pos >= 2) {
 							const unsigned int i0 = abuckets[a][pos + 0];
@@ -590,6 +775,56 @@ void flex_hash_octa(const uint8_t* input, size_t size, uint8_t* output, cryptoni
 							xmrig_flex_keccak512_x2_arm_sha3(lane_in[i0], lane_in[i1], in_size,
 								reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]));
 							pos += 2;
+						}
+					}
+#endif
+					if (cnt - pos >= 2) {
+						uint8_t dummy[64];
+						switch (a) {
+						case BLAKE:
+							while (cnt - pos >= 2) {
+								const unsigned int i0 = abuckets[a][pos + 0];
+								const unsigned int i1 = abuckets[a][pos + 1];
+								xmrig_blake512_x2_neon(lane_in[i0], lane_in[i1], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]));
+								pos += 2;
+							}
+							break;
+						case BMW:
+							while (cnt - pos >= 2) {
+								const unsigned int i0 = abuckets[a][pos + 0];
+								const unsigned int i1 = abuckets[a][pos + 1];
+								xmrig_bmw512_x2_neon(lane_in[i0], lane_in[i1], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]));
+								pos += 2;
+							}
+							break;
+						case SKEIN:
+							while (cnt - pos >= 2) {
+								const unsigned int i0 = abuckets[a][pos + 0];
+								const unsigned int i1 = abuckets[a][pos + 1];
+								xmrig_skein512_x2_neon(lane_in[i0], lane_in[i1], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]));
+								pos += 2;
+							}
+							break;
+						case SHABAL:
+							while (cnt - pos >= 2) {
+								const unsigned int take = (cnt - pos >= 4) ? 4 : (cnt - pos);
+								const unsigned int i0 = abuckets[a][pos + 0];
+								const unsigned int i1 = abuckets[a][pos + 1];
+								const unsigned int i2 = (take >= 3) ? abuckets[a][pos + 2] : i0;
+								const unsigned int i3 = (take >= 4) ? abuckets[a][pos + 3] : i0;
+								uint8_t* o0 = reinterpret_cast<uint8_t*>(hashes[i0]);
+								uint8_t* o1 = reinterpret_cast<uint8_t*>(hashes[i1]);
+								uint8_t* o2 = (take >= 3) ? reinterpret_cast<uint8_t*>(hashes[i2]) : dummy;
+								uint8_t* o3 = (take >= 4) ? reinterpret_cast<uint8_t*>(hashes[i3]) : dummy;
+								xmrig_shabal512_x4_neon(lane_in[i0], lane_in[i1], lane_in[i2], lane_in[i3], in_size, o0, o1, o2, o3);
+								pos += take;
+							}
+							break;
+						default:
+							break;
 						}
 					}
 #endif
@@ -668,6 +903,21 @@ void flex_hash_octa(const uint8_t* input, size_t size, uint8_t* output, cryptoni
 		}
 	}
 
+#ifdef XMRIG_GHOSTRIDER_AVX512
+	if (cnTable.hwAvx512) {
+		const uint8_t* ins[8] = {
+			reinterpret_cast<const uint8_t*>(hashes[0]), reinterpret_cast<const uint8_t*>(hashes[1]),
+			reinterpret_cast<const uint8_t*>(hashes[2]), reinterpret_cast<const uint8_t*>(hashes[3]),
+			reinterpret_cast<const uint8_t*>(hashes[4]), reinterpret_cast<const uint8_t*>(hashes[5]),
+			reinterpret_cast<const uint8_t*>(hashes[6]), reinterpret_cast<const uint8_t*>(hashes[7])
+		};
+		uint8_t* outs[8] = {
+			output + 0 * 32, output + 1 * 32, output + 2 * 32, output + 3 * 32,
+			output + 4 * 32, output + 5 * 32, output + 6 * 32, output + 7 * 32
+		};
+		xmrig_flex_keccak256_x8_avx512(ins, 64, outs);
+	} else
+#endif
 #ifdef XMRIG_GHOSTRIDER_AVX2
 	if (cnTable.hwAvx2) {
 		xmrig_flex_keccak256_x4_avx2(
