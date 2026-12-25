@@ -151,6 +151,8 @@ bool xmrig::Rx::init(const T &seed, const RxConfig &config, const CpuConfig &cpu
         if (Cpu::info()->has(ICpuInfo::FLAG_SSE41)) {
             rx_blake2b_compress = rx_blake2b_compress_sse41;
         }
+#       elif defined(__aarch64__) || defined(_M_ARM64)
+        rx_blake2b_compress = rx_blake2b_compress_neon;
 #       endif
 
 #if     defined(XMRIG_FEATURE_AVX2)

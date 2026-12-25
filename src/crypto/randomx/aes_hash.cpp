@@ -203,6 +203,10 @@ template void fillAes1Rx4<false>(void *state, size_t outputSize, void *buffer);
 static constexpr randomx::Instruction inst{ 0xFF, 7, 7, 0xFF, 0xFFFFFFFFU };
 alignas(16) static const randomx::Instruction inst_mask[2] = { inst, inst };
 
+#ifdef XMRIG_VAES
+void fillAes4Rx4_VAES256(const void *state, size_t outputSize, void *buffer, const void *keys, const void *instMask);
+#endif
+
 template<int softAes>
 void fillAes4Rx4(void *state, size_t outputSize, void *buffer)
 {
@@ -214,6 +218,13 @@ void fillAes4Rx4(void *state, size_t outputSize, void *buffer)
 
 	if (xmrig::Cpu::info()->hasRISCV_Vector()) {
 		fillAes4Rx4_RVV(state, outputSize, buffer);
+		return;
+	}
+#endif
+
+#ifdef XMRIG_VAES
+	if (softAes == 0 && xmrig::Cpu::info()->hasVAES()) {
+		fillAes4Rx4_VAES256(state, outputSize, buffer, RandomX_CurrentConfig.fillAes4Rx4_Key, inst_mask);
 		return;
 	}
 #endif

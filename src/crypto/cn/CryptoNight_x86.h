@@ -54,6 +54,7 @@ extern "C"
 #include "crypto/cn/c_blake256.h"
 #include "crypto/cn/c_jh.h"
 #include "crypto/cn/c_skein.h"
+#include "crypto/cn/cn_final_simd.h"
 }
 
 
@@ -63,11 +64,25 @@ static inline void do_blake_hash(const uint8_t *input, size_t len, uint8_t *outp
 
 
 static inline void do_groestl_hash(const uint8_t *input, size_t len, uint8_t *output) {
+#ifdef XMRIG_CN_FINAL_SIMD_X86
+    static const bool use_aesni = xmrig::Cpu::info()->hasAES() && xmrig::Cpu::info()->has(xmrig::ICpuInfo::FLAG_SSE41);
+    if (use_aesni) {
+        xmrig_groestl256_aesni(input, len, output);
+        return;
+    }
+#endif
     groestl(input, len * 8, output);
 }
 
 
 static inline void do_jh_hash(const uint8_t *input, size_t len, uint8_t *output) {
+#ifdef XMRIG_CN_FINAL_SIMD_X86
+    static const bool use_sse2 = xmrig::Cpu::info()->has(xmrig::ICpuInfo::FLAG_SSE41);
+    if (use_sse2) {
+        xmrig_jh256_sse2(input, len, output);
+        return;
+    }
+#endif
     jh_hash(32 * 8, input, 8 * len, output);
 }
 

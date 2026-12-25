@@ -49,6 +49,7 @@ set(HASH_TEST_SOURCES
     ${XMRIG_ROOT}/src/crypto/cn/c_groestl.c
     ${XMRIG_ROOT}/src/crypto/cn/c_jh.c
     ${XMRIG_ROOT}/src/crypto/cn/c_skein.c
+    ${XMRIG_ROOT}/src/crypto/cn/cn_final_simd.c
     ${XMRIG_ROOT}/src/crypto/cn/CnCtx.cpp
     ${XMRIG_ROOT}/src/crypto/cn/CnHash.cpp
     ${XMRIG_ROOT}/src/crypto/common/Assembly.cpp
@@ -92,11 +93,12 @@ if (XMRIG_OS_LINUX)
     list(APPEND HASH_TEST_SOURCES ${XMRIG_ROOT}/src/crypto/common/LinuxMemory.cpp)
 endif()
 
-if (XMRIG_ARM)
+    if (XMRIG_ARM)
     enable_language(ASM)
     list(APPEND HASH_TEST_SOURCES
         ${XMRIG_ROOT}/src/backend/cpu/platform/BasicCpuInfo_arm.cpp
         ${XMRIG_ROOT}/src/crypto/cn/gpu/cn_gpu_arm.cpp
+        ${XMRIG_ROOT}/src/crypto/randomx/blake2/blake2b_neon.c
         ${XMRIG_ROOT}/src/crypto/randomx/jit_compiler_a64.cpp
         ${XMRIG_ROOT}/src/crypto/randomx/jit_compiler_a64_static.S
     )
@@ -188,8 +190,11 @@ endif()
 if (CMAKE_CXX_COMPILER_ID MATCHES GNU OR CMAKE_CXX_COMPILER_ID MATCHES Clang)
     set_source_files_properties(${XMRIG_ROOT}/src/crypto/cn/CnHash.cpp PROPERTIES COMPILE_FLAGS "-Ofast -fno-tree-vectorize")
     if (NOT XMRIG_ARM AND NOT XMRIG_RISCV)
+        set_source_files_properties(${XMRIG_ROOT}/src/crypto/cn/cn_final_simd.c PROPERTIES COMPILE_FLAGS "-O3 -maes -mssse3")
         set_source_files_properties(${XMRIG_ROOT}/src/crypto/cn/gpu/cn_gpu_avx.cpp PROPERTIES COMPILE_FLAGS "-O3 -mavx2")
         set_source_files_properties(${XMRIG_ROOT}/src/crypto/cn/gpu/cn_gpu_ssse3.cpp PROPERTIES COMPILE_FLAGS "-O3")
+    else()
+        set_source_files_properties(${XMRIG_ROOT}/src/crypto/cn/cn_final_simd.c PROPERTIES COMPILE_FLAGS "-O3")
     endif()
 endif()
 

@@ -12,14 +12,18 @@
 
 #include "backend/cpu/Cpu.h"
 #include "base/crypto/Algorithm.h"
+#include "base/crypto/keccak_arm_sha3.h"
 #include "crypto/cn/CnCtx.h"
 #include "crypto/cn/CnHash.h"
 #include "crypto/cn/CryptoNight_test.h"
+#include "crypto/cn/cn_final_simd.h"
 #include "crypto/common/Assembly.h"
 #include "crypto/common/VirtualMemory.h"
 #include "crypto/flex/flex.h"
 #include "crypto/flex/flex_keccak.h"
 #include "crypto/ghostrider/ghostrider.h"
+#include "crypto/ghostrider/sph_blake.h"
+#include "crypto/ghostrider/sph_bmw.h"
 #include "crypto/ghostrider/sph_cubehash.h"
 #include "crypto/ghostrider/sph_echo.h"
 #include "crypto/ghostrider/sph_fugue.h"
@@ -27,14 +31,25 @@
 #include "crypto/ghostrider/sph_hamsi.h"
 #include "crypto/ghostrider/sph_jh.h"
 #include "crypto/ghostrider/sph_luffa.h"
+#include "crypto/ghostrider/sph_shabal.h"
 #include "crypto/ghostrider/sph_shavite.h"
 #include "crypto/ghostrider/sph_simd.h"
+#include "crypto/ghostrider/sph_skein.h"
 #include "crypto/ghostrider/sph_simd_x86.h"
 #include "crypto/ghostrider/sph_simd_avx2.h"
 #include "crypto/ghostrider/sph_simd_arm.h"
+#include "crypto/randomx/blake2/blake2.h"
 #include "crypto/randomx/intrin_portable.h"
 #include "crypto/randomx/randomx.h"
 #include "crypto/rx/RxAlgo.h"
+
+extern "C" {
+#include "crypto/cn/c_groestl.h"
+#include "crypto/cn/c_jh.h"
+void sph_keccak512_init(void *cc);
+void sph_keccak512(void *cc, const void *data, size_t len);
+void sph_keccak512_close(void *cc, void *dst);
+}
 
 
 namespace {
@@ -298,19 +313,32 @@ static void verifyGhostRider(TestState &state)
             sph_jh512_close(&jhCtx, ref);
             xmrig_jh512_sse2(input, len, opt);
             state.expect("sph/jh512-sse2", opt, ref, sizeof(ref));
+
+#ifdef XMRIG_CN_FINAL_SIMD_X86
+            uint8_t cnRef[32], cnOpt[32];
+            groestl(input, len * 8, cnRef);
+            xmrig_groestl256_aesni(input, len, cnOpt);
+            state.expect("cn/groestl256-aesni", cnOpt, cnRef, sizeof(cnRef));
+
+            jh_hash(256, input, len * 8, cnRef);
+            xmrig_jh256_sse2(input, len, cnOpt);
+            state.expect("cn/jh256-sse2", cnOpt, cnRef, sizeof(cnRef));
+#endif
         }
     }
 #ifdef XMRIG_GHOSTRIDER_AVX2
     if (Cpu::info()->hasAVX2()) {
-        static const size_t klengths[] = { 0, 1, 64, 71, 72, 80, 135, 136, 256 };
-        uint8_t in[4][256];
-        for (int lane = 0; lane < 4; ++lane) {
+        static const size_t klengths[] = { 0, 1, 31, 32, 64, 71, 72, 80, 111, 112, 120, 128, 135, 136, 256 };
+        uint8_t in[8][256];
+        for (int lane = 0; lane < 8; ++lane) {
             for (size_t i = 0; i < 256; ++i) {
                 in[lane][i] = static_cast<uint8_t>(i * 37 + lane * 53 + 13);
             }
         }
-        uint8_t ref512[4][64], opt512[4][64];
+        uint8_t ref512[8][64], opt512[8][64];
         uint8_t ref256[4][32], opt256[4][32];
+        const uint8_t *in8[8] = { in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7] };
+        uint8_t *opt8[8] = { opt512[0], opt512[1], opt512[2], opt512[3], opt512[4], opt512[5], opt512[6], opt512[7] };
         for (size_t len : klengths) {
             for (int lane = 0; lane < 4; ++lane) {
                 sph_keccak_context kc;
@@ -326,6 +354,91 @@ static void verifyGhostRider(TestState &state)
             for (int lane = 0; lane < 4; ++lane) {
                 state.expect("flex/keccak512-x4-avx2", opt512[lane], ref512[lane], 64);
                 state.expect("flex/keccak256-x4-avx2", opt256[lane], ref256[lane], 32);
+            }
+
+            xmrig_keccak512_x4_avx2(in[0], in[1], in[2], in[3], len, opt512[0], opt512[1], opt512[2], opt512[3]);
+            for (int lane = 0; lane < 4; ++lane) {
+                sph_keccak_context kc;
+                sph_keccak512_init(&kc);
+                sph_keccak512(&kc, in[lane], len);
+                sph_keccak512_close(&kc, ref512[lane]);
+                state.expect("sph/keccak512-x4-avx2", opt512[lane], ref512[lane], 64);
+            }
+
+            xmrig_blake512_x4_avx2(in[0], in[1], in[2], in[3], len, opt512[0], opt512[1], opt512[2], opt512[3]);
+            for (int lane = 0; lane < 4; ++lane) {
+                sph_blake512_context bc;
+                sph_blake512_init(&bc);
+                sph_blake512(&bc, in[lane], len);
+                sph_blake512_close(&bc, ref512[lane]);
+                state.expect("sph/blake512-x4-avx2", opt512[lane], ref512[lane], 64);
+            }
+
+            xmrig_bmw512_x4_avx2(in[0], in[1], in[2], in[3], len, opt512[0], opt512[1], opt512[2], opt512[3]);
+            for (int lane = 0; lane < 4; ++lane) {
+                sph_bmw512_context wc;
+                sph_bmw512_init(&wc);
+                sph_bmw512(&wc, in[lane], len);
+                sph_bmw512_close(&wc, ref512[lane]);
+                state.expect("sph/bmw512-x4-avx2", opt512[lane], ref512[lane], 64);
+            }
+
+            xmrig_skein512_x4_avx2(in[0], in[1], in[2], in[3], len, opt512[0], opt512[1], opt512[2], opt512[3]);
+            for (int lane = 0; lane < 4; ++lane) {
+                sph_skein512_context sc;
+                sph_skein512_init(&sc);
+                sph_skein512(&sc, in[lane], len);
+                sph_skein512_close(&sc, ref512[lane]);
+                state.expect("sph/skein512-x4-avx2", opt512[lane], ref512[lane], 64);
+            }
+
+            xmrig_shabal512_x8_avx2(in8, len, opt8);
+            for (int lane = 0; lane < 8; ++lane) {
+                sph_shabal512_context shc;
+                sph_shabal512_init(&shc);
+                sph_shabal512(&shc, in[lane], len);
+                sph_shabal512_close(&shc, ref512[lane]);
+                state.expect("sph/shabal512-x8-avx2", opt512[lane], ref512[lane], 64);
+            }
+            xmrig_shabal512_x4_avx2(in[0], in[1], in[2], in[3], len, opt512[0], opt512[1], opt512[2], opt512[3]);
+            for (int lane = 0; lane < 4; ++lane) {
+                state.expect("sph/shabal512-x4-avx2", opt512[lane], ref512[lane], 64);
+            }
+
+            xmrig_jh512_x2_avx2(in[0], in[1], len, opt512[0], opt512[1]);
+            for (int lane = 0; lane < 2; ++lane) {
+                sph_jh512_context jc;
+                sph_jh512_init(&jc);
+                sph_jh512(&jc, in[lane], len);
+                sph_jh512_close(&jc, ref512[lane]);
+                state.expect("sph/jh512-x2-avx2", opt512[lane], ref512[lane], 64);
+            }
+
+            xmrig_cubehash512_x2_avx2(in[0], in[1], len, opt512[0], opt512[1]);
+            for (int lane = 0; lane < 2; ++lane) {
+                sph_cubehash512_context cc;
+                sph_cubehash512_init(&cc);
+                sph_cubehash512(&cc, in[lane], len);
+                sph_cubehash512_close(&cc, ref512[lane]);
+                state.expect("sph/cubehash512-x2-avx2", opt512[lane], ref512[lane], 64);
+            }
+
+            xmrig_luffa512_x2_avx2(in[0], in[1], len, opt512[0], opt512[1]);
+            for (int lane = 0; lane < 2; ++lane) {
+                sph_luffa512_context lc;
+                sph_luffa512_init(&lc);
+                sph_luffa512(&lc, in[lane], len);
+                sph_luffa512_close(&lc, ref512[lane]);
+                state.expect("sph/luffa512-x2-avx2", opt512[lane], ref512[lane], 64);
+            }
+
+            xmrig_hamsi512_x2_avx2(in[0], in[1], len, opt512[0], opt512[1]);
+            for (int lane = 0; lane < 2; ++lane) {
+                sph_hamsi512_context hc;
+                sph_hamsi512_init(&hc);
+                sph_hamsi512(&hc, in[lane], len);
+                sph_hamsi512_close(&hc, ref512[lane]);
+                state.expect("sph/hamsi512-x2-avx2", opt512[lane], ref512[lane], 64);
             }
         }
     }
@@ -376,6 +489,72 @@ static void verifyGhostRider(TestState &state)
             xmrig_jh512_neon(input, len, opt);
             state.expect("sph/jh512-neon", opt, ref, sizeof(ref));
 
+#ifdef XMRIG_CN_FINAL_SIMD_ARM64
+            {
+                uint8_t cnRef[32], cnOpt[32];
+                jh_hash(256, input, len * 8, cnRef);
+                xmrig_jh256_neon(input, len, cnOpt);
+                state.expect("cn/jh256-neon", cnOpt, cnRef, sizeof(cnRef));
+#ifdef XMRIG_CN_FINAL_AES_ARM64
+                if (hwAES) {
+                    groestl(input, len * 8, cnRef);
+                    xmrig_groestl256_arm(input, len, cnOpt);
+                    state.expect("cn/groestl256-arm", cnOpt, cnRef, sizeof(cnRef));
+                }
+#endif
+            }
+#endif
+
+#ifdef XMRIG_KECCAK_ARM64
+            if (xmrig_has_arm_sha3()) {
+                uint8_t input2[256];
+                for (size_t i = 0; i < sizeof(input2); ++i) {
+                    input2[i] = static_cast<uint8_t>(input[i] ^ 0x5Au);
+                }
+                uint8_t ref2[64], opt2[64];
+
+                sph_keccak_context kc;
+                sph_keccak512_init(&kc);
+                sph_keccak512(&kc, input, len);
+                sph_keccak512_close(&kc, ref);
+                xmrig_keccak512_arm_sha3(input, len, opt);
+                state.expect("sph/keccak512-arm-sha3", opt, ref, 64);
+
+                sph_keccak512_init(&kc);
+                sph_keccak512(&kc, input2, len);
+                sph_keccak512_close(&kc, ref2);
+                xmrig_keccak512_x2_arm_sha3(input, input2, len, opt, opt2);
+                state.expect("sph/keccak512-x2-arm-sha3-0", opt, ref, 64);
+                state.expect("sph/keccak512-x2-arm-sha3-1", opt2, ref2, 64);
+
+                flex_keccak512_init(&kc);
+                flex_keccak512(&kc, input, len);
+                flex_keccak512_close(&kc, ref);
+                xmrig_flex_keccak512_arm_sha3(input, len, opt);
+                state.expect("flex/keccak512-arm-sha3", opt, ref, 64);
+
+                flex_keccak512_init(&kc);
+                flex_keccak512(&kc, input2, len);
+                flex_keccak512_close(&kc, ref2);
+                xmrig_flex_keccak512_x2_arm_sha3(input, input2, len, opt, opt2);
+                state.expect("flex/keccak512-x2-arm-sha3-0", opt, ref, 64);
+                state.expect("flex/keccak512-x2-arm-sha3-1", opt2, ref2, 64);
+
+                flex_keccak256_init(&kc);
+                flex_keccak256(&kc, input, len);
+                flex_keccak256_close(&kc, ref);
+                xmrig_flex_keccak256_arm_sha3(input, len, opt);
+                state.expect("flex/keccak256-arm-sha3", opt, ref, 32);
+
+                flex_keccak256_init(&kc);
+                flex_keccak256(&kc, input2, len);
+                flex_keccak256_close(&kc, ref2);
+                xmrig_flex_keccak256_x2_arm_sha3(input, input2, len, opt, opt2);
+                state.expect("flex/keccak256-x2-arm-sha3-0", opt, ref, 32);
+                state.expect("flex/keccak256-x2-arm-sha3-1", opt2, ref2, 32);
+            }
+#endif
+
 #ifdef XMRIG_GHOSTRIDER_AES_ARM64
             if (hwAES) {
                 sph_echo512_context echoCtx;
@@ -410,6 +589,27 @@ static void verifyGhostRider(TestState &state)
             (void)hwAES;
 #endif
         }
+#if defined(__aarch64__) || defined(_M_ARM64)
+        {
+            blake2b_state stRef{}, stNeon{};
+            rx_blake2b_init(&stRef, 64);
+            rx_blake2b_init(&stNeon, 64);
+            stRef.t[0] = stNeon.t[0] = 128;
+            stRef.t[1] = stNeon.t[1] = 0;
+            stRef.f[0] = stNeon.f[0] = static_cast<uint64_t>(-1);
+            stRef.f[1] = stNeon.f[1] = 0;
+            uint8_t blk[128];
+            for (size_t i = 0; i < sizeof(blk); ++i) {
+                blk[i] = static_cast<uint8_t>(i * 29 + 7);
+            }
+            rx_blake2b_compress_integer(&stRef, blk);
+            rx_blake2b_compress_neon(&stNeon, blk);
+            state.expect("rx/blake2b-compress-neon",
+                reinterpret_cast<const uint8_t *>(stNeon.h),
+                reinterpret_cast<const uint8_t *>(stRef.h),
+                sizeof(stRef.h));
+        }
+#endif
     }
 #endif
 }

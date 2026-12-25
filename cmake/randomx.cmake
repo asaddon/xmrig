@@ -136,6 +136,14 @@ if (WITH_RANDOMX)
         endif()
     endif()
 
+    if (XMRIG_ARM AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+        list(APPEND SOURCES_CRYPTO src/crypto/randomx/blake2/blake2b_neon.c)
+
+        if (CMAKE_C_COMPILER_ID MATCHES GNU OR CMAKE_C_COMPILER_ID MATCHES Clang)
+            set_source_files_properties(src/crypto/randomx/blake2/blake2b_neon.c PROPERTIES COMPILE_FLAGS "-O3")
+        endif()
+    endif()
+
     if (WITH_AVX2)
         list(APPEND SOURCES_CRYPTO src/crypto/randomx/blake2/avx2/blake2b_avx2.c)
 

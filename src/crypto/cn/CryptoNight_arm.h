@@ -31,6 +31,7 @@
 #   include "crypto/cn/sse2rvv.h"
 #endif
 
+#include "backend/cpu/Cpu.h"
 #include "base/crypto/keccak.h"
 #include "crypto/cn/CnAlgo.h"
 #include "crypto/cn/CryptoNight_monero.h"
@@ -44,6 +45,7 @@ extern "C"
 #include "crypto/cn/c_blake256.h"
 #include "crypto/cn/c_jh.h"
 #include "crypto/cn/c_skein.h"
+#include "crypto/cn/cn_final_simd.h"
 }
 
 
@@ -53,12 +55,23 @@ static inline void do_blake_hash(const uint8_t *input, size_t len, uint8_t *outp
 
 
 static inline void do_groestl_hash(const uint8_t *input, size_t len, uint8_t *output) {
+#ifdef XMRIG_CN_FINAL_AES_ARM64
+    static const bool use_arm_aes = xmrig::Cpu::info()->hasAES();
+    if (use_arm_aes) {
+        xmrig_groestl256_arm(input, len, output);
+        return;
+    }
+#endif
     groestl(input, len * 8, output);
 }
 
 
 static inline void do_jh_hash(const uint8_t *input, size_t len, uint8_t *output) {
+#ifdef XMRIG_CN_FINAL_SIMD_ARM64
+    xmrig_jh256_neon(input, len, output);
+#else
     jh_hash(32 * 8, input, 8 * len, output);
+#endif
 }
 
 

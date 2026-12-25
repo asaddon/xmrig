@@ -8,6 +8,7 @@
 #ifndef XMRIG_KECCAK_ARM_SHA3_H
 #define XMRIG_KECCAK_ARM_SHA3_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -23,6 +24,20 @@ int xmrig_has_arm_sha3(void);
 void xmrig_keccakf_arm_sha3(uint64_t st[25], int rounds);
 void xmrig_keccakp1600_arm_sha3_12(void *state);
 void xmrig_keccakp1600_arm_sha3_24(void *state);
+
+void xmrig_keccak512_arm_sha3(const uint8_t *data, size_t size, uint8_t *output);
+void xmrig_flex_keccak512_arm_sha3(const uint8_t *data, size_t size, uint8_t *output);
+void xmrig_flex_keccak256_arm_sha3(const uint8_t *data, size_t size, uint8_t *output);
+
+void xmrig_keccak512_x2_arm_sha3(
+    const uint8_t *in0, const uint8_t *in1, size_t size,
+    uint8_t *out0, uint8_t *out1);
+void xmrig_flex_keccak512_x2_arm_sha3(
+    const uint8_t *in0, const uint8_t *in1, size_t size,
+    uint8_t *out0, uint8_t *out1);
+void xmrig_flex_keccak256_x2_arm_sha3(
+    const uint8_t *in0, const uint8_t *in1, size_t size,
+    uint8_t *out0, uint8_t *out1);
 #endif
 
 #ifdef __cplusplus

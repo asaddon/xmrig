@@ -134,6 +134,7 @@ set(SOURCES_CRYPTO
     src/crypto/cn/c_groestl.c
     src/crypto/cn/c_jh.c
     src/crypto/cn/c_skein.c
+    src/crypto/cn/cn_final_simd.c
     src/crypto/cn/CnCtx.cpp
     src/crypto/cn/CnHash.cpp
     src/crypto/common/HugePagesInfo.cpp
@@ -157,6 +158,14 @@ endif()
 
 if (CMAKE_C_COMPILER_ID MATCHES GNU)
     set_source_files_properties(src/crypto/cn/CnHash.cpp PROPERTIES COMPILE_FLAGS "-Ofast -fno-tree-vectorize")
+endif()
+
+if (CMAKE_C_COMPILER_ID MATCHES GNU OR CMAKE_C_COMPILER_ID MATCHES Clang)
+    if (NOT XMRIG_ARM AND NOT XMRIG_RISCV)
+        set_source_files_properties(src/crypto/cn/cn_final_simd.c PROPERTIES COMPILE_FLAGS "-O3 -maes -mssse3")
+    else()
+        set_source_files_properties(src/crypto/cn/cn_final_simd.c PROPERTIES COMPILE_FLAGS "-O3")
+    endif()
 endif()
 
 if (WITH_VAES)

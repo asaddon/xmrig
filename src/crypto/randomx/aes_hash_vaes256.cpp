@@ -138,3 +138,48 @@ void hashAndFillAes1Rx4_VAES256(void *scratchpad, size_t scratchpadSize, void *h
 
 	_mm256_zeroupper();
 }
+
+void fillAes4Rx4_VAES256(const void *state, size_t outputSize, void *buffer, const void *keys, const void *instMask)
+{
+	uint8_t *outptr = reinterpret_cast<uint8_t *>(buffer);
+	const uint8_t *outputEnd = outptr + outputSize;
+
+	const __m128i *k128 = reinterpret_cast<const __m128i *>(keys);
+	const __m256i k04 = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128(k128 + 0)), _mm_loadu_si128(k128 + 4), 1);
+	const __m256i k15 = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128(k128 + 1)), _mm_loadu_si128(k128 + 5), 1);
+	const __m256i k26 = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128(k128 + 2)), _mm_loadu_si128(k128 + 6), 1);
+	const __m256i k37 = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128(k128 + 3)), _mm_loadu_si128(k128 + 7), 1);
+
+	const __m128i *s128 = reinterpret_cast<const __m128i *>(state);
+	__m256i dec02 = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128(s128 + 0)), _mm_loadu_si128(s128 + 2), 1);
+	__m256i enc13 = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128(s128 + 1)), _mm_loadu_si128(s128 + 3), 1);
+
+#define VAES256_FILL4_ROUND do { \
+	dec02 = _mm256_aesdec_epi128(dec02, k04); \
+	enc13 = _mm256_aesenc_epi128(enc13, k04); \
+	dec02 = _mm256_aesdec_epi128(dec02, k15); \
+	enc13 = _mm256_aesenc_epi128(enc13, k15); \
+	dec02 = _mm256_aesdec_epi128(dec02, k26); \
+	enc13 = _mm256_aesenc_epi128(enc13, k26); \
+	dec02 = _mm256_aesdec_epi128(dec02, k37); \
+	enc13 = _mm256_aesenc_epi128(enc13, k37); \
+} while (0)
+
+	for (int i = 0; i < 2; ++i, outptr += 64) {
+		VAES256_FILL4_ROUND;
+		_mm256_storeu_si256(reinterpret_cast<__m256i *>(outptr),      _mm256_permute2x128_si256(dec02, enc13, 0x20));
+		_mm256_storeu_si256(reinterpret_cast<__m256i *>(outptr + 32), _mm256_permute2x128_si256(dec02, enc13, 0x31));
+	}
+
+	const __m256i mask = _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i *>(instMask)));
+
+	while (outptr < outputEnd) {
+		VAES256_FILL4_ROUND;
+		_mm256_storeu_si256(reinterpret_cast<__m256i *>(outptr),      _mm256_and_si256(_mm256_permute2x128_si256(dec02, enc13, 0x20), mask));
+		_mm256_storeu_si256(reinterpret_cast<__m256i *>(outptr + 32), _mm256_and_si256(_mm256_permute2x128_si256(dec02, enc13, 0x31), mask));
+		outptr += 64;
+	}
+
+#undef VAES256_FILL4_ROUND
+	_mm256_zeroupper();
+}

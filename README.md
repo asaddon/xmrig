@@ -110,7 +110,7 @@ curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-mac
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-windows.ps1))) -Rebench
 ```
 
-**Docker** *(pulls latest image and clears only `algo-perf` while preserving custom `config.json` settings)*:
+**Docker** *(clears only `algo-perf` while preserving custom `config.json` settings — run `docker compose pull && docker compose up -d` first if updating the image)*:
 ```bash
 docker stop MoneroOcean && sudo python3 -c 'import json; p="/path/to/config.json"; d=json.load(open(p)); d["algo-perf"]={}; open(p,"w").write(json.dumps(d,indent=4)+"\n")' && docker start MoneroOcean
 ```

@@ -27,6 +27,7 @@ extern "C" {
 #include "../ghostrider/sph_simd_x86.h"
 #include "../ghostrider/sph_simd_avx2.h"
 #include "../ghostrider/sph_simd_arm.h"
+#include "base/crypto/keccak_arm_sha3.h"
 #include "./flex_keccak.h"
 }
 #include <stdio.h>
@@ -124,6 +125,7 @@ struct FlexCnTable {
 	cn_hash_fun fn4[CN_HASH_FUNC_COUNT];
 	bool hwSimd;
 	bool hwAvx2;
+	bool hwArmSha3;
 
 	FlexCnTable() {
 		const bool hwAES = Cpu::info()->hasAES();
@@ -138,6 +140,11 @@ struct FlexCnTable {
 		hwAvx2 = Cpu::info()->hasAVX2();
 #else
 		hwAvx2 = false;
+#endif
+#ifdef XMRIG_KECCAK_ARM64
+		hwArmSha3 = xmrig_has_arm_sha3() != 0;
+#else
+		hwArmSha3 = false;
 #endif
 		const CnHash::AlgoVariant av1 = hwAES ? CnHash::AV_SINGLE : CnHash::AV_SINGLE_SOFT;
 		const CnHash::AlgoVariant av2 = hwAES ? CnHash::AV_DOUBLE : CnHash::AV_DOUBLE_SOFT;
@@ -198,9 +205,12 @@ union FlexHashCtx {
 	sph_whirlpool_context whirlpool;
 };
 
-static inline void runCoreHash(uint8_t algo, FlexHashCtx& hctx, const void* in, size_t size, uint32_t* hash, bool hwSimd) {
+static inline void runCoreHash(uint8_t algo, FlexHashCtx& hctx, const void* in, size_t size, uint32_t* hash, bool hwSimd, bool hwArmSha3) {
 #if !defined(XMRIG_GHOSTRIDER_SIMD_X86) && !defined(XMRIG_GHOSTRIDER_AES_ARM64)
 	(void)hwSimd;
+#endif
+#ifndef XMRIG_KECCAK_ARM64
+	(void)hwArmSha3;
 #endif
 	switch (algo) {
 	case BLAKE:
@@ -230,6 +240,12 @@ static inline void runCoreHash(uint8_t algo, FlexHashCtx& hctx, const void* in, 
 		sph_groestl512_close(&hctx.groestl, hash);
 		break;
 	case KECCAK:
+#ifdef XMRIG_KECCAK_ARM64
+		if (hwArmSha3) {
+			xmrig_flex_keccak512_arm_sha3(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+			break;
+		}
+#endif
 		flex_keccak512_init(&hctx.keccak);
 		flex_keccak512(&hctx.keccak, in, size);
 		flex_keccak512_close(&hctx.keccak, hash);
@@ -370,9 +386,16 @@ void flex_hash(const char* input, char* output, cryptonight_ctx** ctx) {
 	const void* in = input;
 	size_t size = 80;
 
-	flex_keccak512_init(&hctx.keccak);
-	flex_keccak512(&hctx.keccak, in, size);
-	flex_keccak512_close(&hctx.keccak, hash);
+#ifdef XMRIG_KECCAK_ARM64
+	if (cnTable.hwArmSha3) {
+		xmrig_flex_keccak512_arm_sha3(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(hash));
+	} else
+#endif
+	{
+		flex_keccak512_init(&hctx.keccak);
+		flex_keccak512(&hctx.keccak, in, size);
+		flex_keccak512_close(&hctx.keccak, hash);
+	}
 
 	uint8_t selectedAlgoOutput[15] = { 0 };
 	uint8_t selectedCNAlgoOutput[6] = { 0 };
@@ -381,7 +404,7 @@ void flex_hash(const char* input, char* output, cryptonight_ctx** ctx) {
 
 	for (unsigned int stage = 0; stage < 3; ++stage) {
 		for (unsigned int j = 0; j < 5; ++j) {
-			runCoreHash(selectedAlgoOutput[stage * 5 + j], hctx, in, size, hash, cnTable.hwSimd);
+			runCoreHash(selectedAlgoOutput[stage * 5 + j], hctx, in, size, hash, cnTable.hwSimd, cnTable.hwArmSha3);
 			in = hash;
 			size = 64;
 		}
@@ -391,6 +414,12 @@ void flex_hash(const char* input, char* output, cryptonight_ctx** ctx) {
 		}
 	}
 
+#ifdef XMRIG_KECCAK_ARM64
+	if (cnTable.hwArmSha3) {
+		xmrig_flex_keccak256_arm_sha3(static_cast<const uint8_t*>(in), size, reinterpret_cast<uint8_t*>(output));
+		return;
+	}
+#endif
 	flex_keccak256_init(&hctx.keccak);
 	flex_keccak256(&hctx.keccak, in, size);
 	flex_keccak256_close(&hctx.keccak, hash);
@@ -426,6 +455,18 @@ void flex_hash_octa(const uint8_t* input, size_t size, uint8_t* output, cryptoni
 			getAlgoString(hashes[k], 64, selectedCN[k], 6);
 		}
 	} else
+#elif defined(XMRIG_KECCAK_ARM64)
+	if (cnTable.hwArmSha3) {
+		for (unsigned int k = 0; k < N; k += 2) {
+			xmrig_flex_keccak512_x2_arm_sha3(
+				input + k * size, input + (k + 1) * size, size,
+				reinterpret_cast<uint8_t*>(hashes[k]), reinterpret_cast<uint8_t*>(hashes[k + 1]));
+		}
+		for (unsigned int k = 0; k < N; ++k) {
+			getAlgoString(hashes[k], 64, selectedAlgo[k], 14);
+			getAlgoString(hashes[k], 64, selectedCN[k], 6);
+		}
+	} else
 #endif
 	for (unsigned int k = 0; k < N; ++k) {
 		flex_keccak512_init(&hctx.keccak);
@@ -439,14 +480,129 @@ void flex_hash_octa(const uint8_t* input, size_t size, uint8_t* output, cryptoni
 	alignas(64) uint8_t batch_out[4 * 64];
 
 	for (unsigned int stage = 0; stage < 3; ++stage) {
-		// Run 5 core hashes per nonce
-		for (unsigned int k = 0; k < N; ++k) {
-			const void* in = (stage == 0) ? static_cast<const void*>(input + k * size) : static_cast<const void*>(hashes[k]);
-			size_t in_size = (stage == 0) ? size : 64;
-			for (unsigned int j = 0; j < 5; ++j) {
-				runCoreHash(selectedAlgo[k][stage * 5 + j], hctx, in, in_size, hashes[k], cnTable.hwSimd);
-				in = hashes[k];
-				in_size = 64;
+		// Run 5 core hashes per nonce, batching matching algorithms across lanes on AVX2 / ARMv8.2-SHA3
+		for (unsigned int j = 0; j < 5; ++j) {
+			const bool isFirst = (stage == 0 && j == 0);
+			const size_t in_size = isFirst ? size : 64;
+			const uint8_t* lane_in[N];
+			for (unsigned int k = 0; k < N; ++k) {
+				lane_in[k] = isFirst ? (input + k * size) : reinterpret_cast<const uint8_t*>(hashes[k]);
+			}
+
+#if defined(XMRIG_GHOSTRIDER_AVX2) || defined(XMRIG_KECCAK_ARM64)
+			if (cnTable.hwAvx2 || cnTable.hwArmSha3) {
+				uint8_t abuckets[HASH_FUNC_COUNT][N];
+				unsigned int acounts[HASH_FUNC_COUNT] = {};
+				for (unsigned int k = 0; k < N; ++k) {
+					const uint8_t a = selectedAlgo[k][stage * 5 + j];
+					abuckets[a][acounts[a]++] = static_cast<uint8_t>(k);
+				}
+
+				for (unsigned int a = 0; a < HASH_FUNC_COUNT; ++a) {
+					const unsigned int cnt = acounts[a];
+					if (cnt == 0) {
+						continue;
+					}
+					unsigned int pos = 0;
+#ifdef XMRIG_GHOSTRIDER_AVX2
+					if (cnTable.hwAvx2 && cnt >= 2) {
+						uint8_t dummy[64];
+						switch (a) {
+						case BLAKE:
+						case KECCAK:
+						case SHABAL:
+							while (cnt - pos >= 2) {
+								const unsigned int take = (cnt - pos >= 4) ? 4 : (cnt - pos);
+								const unsigned int i0 = abuckets[a][pos + 0];
+								const unsigned int i1 = abuckets[a][pos + 1];
+								const unsigned int i2 = (take >= 3) ? abuckets[a][pos + 2] : i0;
+								const unsigned int i3 = (take >= 4) ? abuckets[a][pos + 3] : i0;
+								uint8_t* o0 = reinterpret_cast<uint8_t*>(hashes[i0]);
+								uint8_t* o1 = reinterpret_cast<uint8_t*>(hashes[i1]);
+								uint8_t* o2 = (take >= 3) ? reinterpret_cast<uint8_t*>(hashes[i2]) : dummy;
+								uint8_t* o3 = (take >= 4) ? reinterpret_cast<uint8_t*>(hashes[i3]) : dummy;
+								if (a == BLAKE) {
+									xmrig_blake512_x4_avx2(lane_in[i0], lane_in[i1], lane_in[i2], lane_in[i3], in_size, o0, o1, o2, o3);
+								} else if (a == KECCAK) {
+									xmrig_flex_keccak512_x4_avx2(lane_in[i0], lane_in[i1], lane_in[i2], lane_in[i3], in_size, o0, o1, o2, o3);
+								} else {
+									xmrig_shabal512_x4_avx2(lane_in[i0], lane_in[i1], lane_in[i2], lane_in[i3], in_size, o0, o1, o2, o3);
+								}
+								pos += take;
+							}
+							break;
+						case BMW:
+						case SKEIN:
+							while (cnt - pos >= 3) {
+								const unsigned int take = (cnt - pos >= 4) ? 4 : 3;
+								const unsigned int i0 = abuckets[a][pos + 0];
+								const unsigned int i1 = abuckets[a][pos + 1];
+								const unsigned int i2 = abuckets[a][pos + 2];
+								const unsigned int i3 = (take == 4) ? abuckets[a][pos + 3] : i0;
+								uint8_t* o0 = reinterpret_cast<uint8_t*>(hashes[i0]);
+								uint8_t* o1 = reinterpret_cast<uint8_t*>(hashes[i1]);
+								uint8_t* o2 = reinterpret_cast<uint8_t*>(hashes[i2]);
+								uint8_t* o3 = (take == 4) ? reinterpret_cast<uint8_t*>(hashes[i3]) : dummy;
+								if (a == BMW) {
+									xmrig_bmw512_x4_avx2(lane_in[i0], lane_in[i1], lane_in[i2], lane_in[i3], in_size, o0, o1, o2, o3);
+								} else {
+									xmrig_skein512_x4_avx2(lane_in[i0], lane_in[i1], lane_in[i2], lane_in[i3], in_size, o0, o1, o2, o3);
+								}
+								pos += take;
+							}
+							break;
+						case LUFFA:
+							while (cnt - pos >= 2) {
+								const unsigned int i0 = abuckets[a][pos + 0];
+								const unsigned int i1 = abuckets[a][pos + 1];
+								xmrig_luffa512_x2_avx2(lane_in[i0], lane_in[i1], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]));
+								pos += 2;
+							}
+							break;
+						case CUBEHASH:
+							while (cnt - pos >= 2) {
+								const unsigned int i0 = abuckets[a][pos + 0];
+								const unsigned int i1 = abuckets[a][pos + 1];
+								xmrig_cubehash512_x2_avx2(lane_in[i0], lane_in[i1], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]));
+								pos += 2;
+							}
+							break;
+						case HAMSI:
+							while (cnt - pos >= 2) {
+								const unsigned int i0 = abuckets[a][pos + 0];
+								const unsigned int i1 = abuckets[a][pos + 1];
+								xmrig_hamsi512_x2_avx2(lane_in[i0], lane_in[i1], in_size,
+									reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]));
+								pos += 2;
+							}
+							break;
+						default:
+							break;
+						}
+					}
+#elif defined(XMRIG_KECCAK_ARM64)
+					if (cnTable.hwArmSha3 && a == KECCAK) {
+						while (cnt - pos >= 2) {
+							const unsigned int i0 = abuckets[a][pos + 0];
+							const unsigned int i1 = abuckets[a][pos + 1];
+							xmrig_flex_keccak512_x2_arm_sha3(lane_in[i0], lane_in[i1], in_size,
+								reinterpret_cast<uint8_t*>(hashes[i0]), reinterpret_cast<uint8_t*>(hashes[i1]));
+							pos += 2;
+						}
+					}
+#endif
+					for (; pos < cnt; ++pos) {
+						const unsigned int idx = abuckets[a][pos];
+						runCoreHash(static_cast<uint8_t>(a), hctx, lane_in[idx], in_size, hashes[idx], cnTable.hwSimd, cnTable.hwArmSha3);
+					}
+				}
+				continue;
+			}
+#endif
+			for (unsigned int k = 0; k < N; ++k) {
+				runCoreHash(selectedAlgo[k][stage * 5 + j], hctx, lane_in[k], in_size, hashes[k], cnTable.hwSimd, cnTable.hwArmSha3);
 			}
 		}
 
@@ -522,6 +678,14 @@ void flex_hash_octa(const uint8_t* input, size_t size, uint8_t* output, cryptoni
 			reinterpret_cast<const uint8_t*>(hashes[4]), reinterpret_cast<const uint8_t*>(hashes[5]),
 			reinterpret_cast<const uint8_t*>(hashes[6]), reinterpret_cast<const uint8_t*>(hashes[7]), 64,
 			output + 4 * 32, output + 5 * 32, output + 6 * 32, output + 7 * 32);
+	} else
+#elif defined(XMRIG_KECCAK_ARM64)
+	if (cnTable.hwArmSha3) {
+		for (unsigned int k = 0; k < N; k += 2) {
+			xmrig_flex_keccak256_x2_arm_sha3(
+				reinterpret_cast<const uint8_t*>(hashes[k]), reinterpret_cast<const uint8_t*>(hashes[k + 1]), 64,
+				output + k * 32, output + (k + 1) * 32);
+		}
 	} else
 #endif
 	for (unsigned int k = 0; k < N; ++k) {
