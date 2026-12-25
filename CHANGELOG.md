@@ -1,3 +1,24 @@
+# v6.27.5
+
+## Performance Improvements
+
+- **Much faster GhostRider and Flex on modern x86 CPUs (AVX2):**
+  - Instead of hashing lanes one at a time, the miner now batches 2, 4, or 8 hashes together using AVX2 across 9 more algorithms (`keccak`, `blake`, `bmw`, `skein`, `shabal`, `jh`, `cubehash`, `luffa`, and `hamsi`).
+  - Flex now groups matching steps across all 8 lanes so they can run through these batched AVX2 paths as well.
+  - 14 of the 15 GhostRider core algorithms are now SIMD-accelerated, and older/non-AVX2 CPUs still get a small boost from better compiler optimization flags.
+- **Faster GhostRider and Flex on Apple Silicon & ARMv8.2+ CPUs:**
+  - Added hardware SHA3 acceleration for Keccak (including 2-way dual-lane hashing), speeding up both GhostRider and Flex on M-series Macs and modern ARM servers.
+- **Faster CryptoNight final hashing (x86 & ARM64):**
+  - Accelerated the Groestl-256 and JH-256 finalizer stages with AES-NI/SSE2 on x86 and NEON/AES on ARM64, trimming overhead on all CryptoNight variants (`cn`, `cn-lite`, `cn-pico`, `cn-heavy`).
+- **RandomX optimizations:**
+  - Enabled 256-bit VAES for RandomX program generation on VAES-capable CPUs (AMD Zen 3/4 and Intel Ice Lake / Alder Lake / Raptor Lake+).
+  - Added a NEON-accelerated Blake2b path on ARM64 to speed up RandomX hashing and cache setup.
+
+## Docker & Docs
+
+- Standardized the default Docker container name to `MoneroOcean` across `docker-compose.yml`, `README.md`, and `doc/DOCKER.md`.
+- Clarified the Docker upgrade/rebench command in `README.md`.
+
 # v6.27.4
 
 ## Algorithm & SIMD Performance
