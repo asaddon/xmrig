@@ -1,3 +1,24 @@
+# v6.27.6
+
+## Performance Improvements
+
+- **Full AVX-512 + VAES-512 GhostRider & Flex acceleration for AMD Zen 4 / Zen 5:**
+  - Added 16 dedicated 512-bit SIMD kernels (8-way Keccak, Blake, BMW, Skein, Shabal, plus 4-way VAES-512 ECHO, SHAvite, Groestl, Fugue and 4-way AVX-512 JH, CubeHash, Luffa, Hamsi, SIMD).
+  - Automatically enabled only on AMD Zen 4 and Zen 5 CPUs so Intel CPUs never suffer AVX-512 clock downclocking.
+- **Faster GhostRider & Flex on AMD Zen 3 and Intel VAES CPUs:**
+  - Added 2-way VAES-256 hashing for ECHO, SHAvite, Groestl, and Fugue, cutting AES-heavy hashing work in half on Zen 3 and Intel Ice Lake / Alder Lake / Raptor Lake+ CPUs.
+  - Added 2-way AVX2 SIMD-512 hashing, benefiting all AVX2 x86-64 CPUs (including Haswell and newer).
+- **Complete VAES-256 coverage for RandomX:**
+  - Finished 256-bit VAES acceleration across all RandomX AES stages (including scratchpad hashing and filling), giving an extra lift on Zen 3 and VAES-capable Intel CPUs.
+- **Hardware SHA-256 for Panthera (Scala):**
+  - Added automatic hardware SHA-256 acceleration using x86 SHA-NI (AMD Ryzen / modern Intel) and ARMv8 SHA2 (Apple Silicon / ARM64 servers) to speed up Panthera's Yespower stage.
+- **Faster GhostRider & Flex on Apple Silicon & ARM64:**
+  - Added multi-way NEON batching for Blake, BMW, Skein (2-way) and Shabal (4-way), bringing ARM64 to full 14/15 multi-way SIMD parity with x86-64.
+
+## Build & Reliability
+
+- Added a GitHub Releases mirror and retry fallback for the `cmake` download in the `manylinux2010` Linux compatibility release job so temporary `cmake.org` outages don't break release builds.
+
 # v6.27.5
 
 ## Performance Improvements
