@@ -1,7 +1,7 @@
 services:
   xmrig-mo:
     image: asaddon/xmrig-mo:latest
-    container_name: xmrig-moneroocean
+    container_name: MoneroOcean
     restart: unless-stopped
 
     # ==========================================================

@@ -112,7 +112,7 @@ curl -fsSL https://raw.githubusercontent.com/asaddon/xmrig/master/doc/deploy-mac
 
 **Docker** *(pulls latest image and clears only `algo-perf` while preserving custom `config.json` settings)*:
 ```bash
-docker stop xmrig-mo && sudo python3 -c 'import json; p="/path/to/config.json"; d=json.load(open(p)); d["algo-perf"]={}; open(p,"w").write(json.dumps(d,indent=4)+"\n")' && docker start xmrig-mo
+docker stop MoneroOcean && sudo python3 -c 'import json; p="/path/to/config.json"; d=json.load(open(p)); d["algo-perf"]={}; open(p,"w").write(json.dumps(d,indent=4)+"\n")' && docker start MoneroOcean
 ```
 
 ## Docker (MoneroOcean Edition)
@@ -127,7 +127,7 @@ Pull and run directly from Docker Hub:
 
 ```bash
 # Run with persistent benchmark storage, custom wallet, and MoneroOcean pool
-docker run -d --name xmrig-mo --restart unless-stopped \
+docker run -d --name MoneroOcean --restart unless-stopped \
   -v xmrig_data:/xmrig \
   -e POOL_URL="gulf.moneroocean.stream:20004" \
   -e WALLET_ADDRESS="YOUR_WALLET_ADDRESS" \
@@ -136,7 +136,7 @@ docker run -d --name xmrig-mo --restart unless-stopped \
 
 # Or build locally
 docker build -t xmrig-mo .
-docker run -d --name xmrig-mo -v xmrig_data:/xmrig xmrig-mo
+docker run -d --name MoneroOcean -v xmrig_data:/xmrig xmrig-mo
 ```
 
 ## Donations

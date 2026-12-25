@@ -33,7 +33,7 @@ Run this one-liner on your Linux server or desktop (replace with your XMR wallet
 
 ```bash
 docker run -d \
-  --name xmrig-moneroocean \
+  --name MoneroOcean \
   --restart unless-stopped \
   --cap-add SYS_NICE \
   -p 18080:18080 \
@@ -53,7 +53,7 @@ Paste this directly into **Portainer** (*Stacks $\rightarrow$ Add stack $\righta
 services:
   xmrig-mo:
     image: asaddon/xmrig-mo:latest
-    container_name: xmrig-moneroocean
+    container_name: MoneroOcean
     restart: unless-stopped
 
     # Allows container to use low-priority SCHED_IDLE
